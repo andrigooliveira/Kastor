@@ -1438,7 +1438,27 @@ function _ymdLocal(dateObj) {
   const day = String(dateObj.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
-function effDue(d)  { return d.stageDueDate || d.deadline || null; }
+/* Dias corridos desde a pausa (0 se pausou hoje ou não está pausada). */
+function pausedDaysOf(d) {
+  if (!d || !d.pausedAt) return 0;
+  const from = _ymdLocal(new Date(d.pausedAt));
+  return Math.max(0, Math.round((Date.parse(todayStr() + 'T12:00:00') - Date.parse(from + 'T12:00:00')) / 864e5));
+}
+/* Prazo efetivo. Pausada: o prazo fica congelado — projeta a data somando os
+   dias parados, então a demanda nunca "vira" atrasada enquanto está pausada.
+   (Mesma conta que o servidor aplica de vez ao retomar.) */
+function effDue(d) {
+  const due = d.stageDueDate || d.deadline || null;
+  if (!due || !d.pausedAt) return due;
+  const n = pausedDaysOf(d);
+  if (!n) return due;
+  // Igual ao addDays do servidor: caiu no fim de semana → segunda.
+  const x = new Date(due.slice(0, 10) + 'T12:00:00');
+  x.setDate(x.getDate() + n);
+  if (x.getDay() === 6) x.setDate(x.getDate() + 2);
+  if (x.getDay() === 0) x.setDate(x.getDate() + 1);
+  return _ymdLocal(x);
+}
 function isLate(d)  { const due = effDue(d); return !!due && !isDone(d) && due < todayStr(); }
 /* Grupos de prazo — os mesmos em Demandas (lista e quadro) e Minhas Demandas.
    "Esta semana" vai até domingo; "Depois", de segunda em diante. */
@@ -19492,9 +19512,12 @@ function renderDetail() {
   // Prazo da etapa com distância de hoje ("há 2 dias" em vermelho).
   const stageDueHtml = (() => {
     if (!d.stageDueDate) return '<span class="dd-ribbon-muted">—</span>';
-    const due = d.stageDueDate.slice(0, 10);
+    const due = effDue({ stageDueDate: d.stageDueDate, pausedAt: d.pausedAt }).slice(0, 10);
     const days = Math.round((Date.parse(due + 'T00:00:00') - Date.parse(todayStr() + 'T00:00:00')) / 864e5);
     const open = !isDone(d);
+    if (open && d.pausedAt) {
+      return `<span class="dd-due is-paused">${esc(fmtDate(due))}<span class="dd-due-rel"><i data-lucide="pause" class="ic-xs"></i> pausada</span></span>`;
+    }
     const rel = !open ? '' : days < 0 ? `há ${-days} ${days === -1 ? 'dia' : 'dias'}` : days === 0 ? 'hoje' : days === 1 ? 'amanhã' : `em ${days} dias`;
     const cls = !open ? '' : days < 0 ? ' is-late' : days <= 1 ? ' is-soon' : '';
     return `<span class="dd-due${cls}">${esc(fmtDate(due))}${rel ? `<span class="dd-due-rel">${esc(rel)}</span>` : ''}</span>`;
@@ -19648,12 +19671,6 @@ function renderDetail() {
 
         ${pipeline}
 
-        <!-- Responsável (bloco próprio, interativo) -->
-        <div class="dd-owner-row">
-          <div class="dd-owner-label">Responsável</div>
-          <div id="detail-owner-picker" class="dd-owner-picker"></div>
-        </div>
-
         <!-- Ribbon tipográfica: prioridade + prazos + datas em uma linha compacta -->
         <div class="dd-ribbon">
           <div class="dd-ribbon-item">
@@ -19771,7 +19788,13 @@ function renderDetail() {
         <div class="detail-footer-v2">
           <button class="detail-footer-nav" ${idx <= 0 ? 'disabled' : ''} onclick="moveStage(-1)" title="Etapa anterior"><i data-lucide="chevron-left" class="ic-sm"></i></button>
           <div id="detail-stage-picker" class="detail-footer-stage-picker"></div>
-          <input type="date" class="detail-footer-due" id="detail-stage-due" value="${d.stageDueDate || ''}" onchange="markDetailDirty('stageDue'); commitDetailEdits()" title="Prazo da etapa atual">
+          <div id="detail-owner-picker" class="detail-footer-owner" title="Executor da etapa"></div>
+          ${d.pausedAt && !isDone(d)
+            ? `<input type="date" class="detail-footer-due is-paused" id="detail-stage-due" value="${d.stageDueDate ? effDue({ stageDueDate: d.stageDueDate, pausedAt: d.pausedAt }) : ''}" disabled title="Prazo congelado enquanto a demanda está pausada">`
+            : `<input type="date" class="detail-footer-due" id="detail-stage-due" value="${d.stageDueDate || ''}" onchange="markDetailDirty('stageDue'); commitDetailEdits()" title="Prazo da etapa atual">`}
+          ${!isDone(d) ? (d.pausedAt
+            ? `<button class="detail-footer-nav detail-footer-pause is-paused" onclick="toggleDemandPause()" title="Retomar demanda (pausada ${esc(fmtRelativeTime(d.pausedAt))})" aria-label="Retomar demanda"><i data-lucide="play" class="ic-sm"></i></button>`
+            : `<button class="detail-footer-nav detail-footer-pause" onclick="toggleDemandPause()" title="Pausar demanda (congela o prazo)" aria-label="Pausar demanda"><i data-lucide="pause" class="ic-sm"></i></button>`) : ''}
           ${nextStage && flow
             ? `<button class="detail-footer-nav primary" onclick="moveStage(1)" title="${nextStage.done ? 'Concluir a demanda' : 'Avançar para ' + esc(nextStage.label)}" aria-label="${nextStage.done ? 'Concluir a demanda' : 'Avançar para ' + esc(nextStage.label)}"><i data-lucide="${nextStage.done ? 'check' : 'chevron-right'}" class="ic-sm"></i></button>`
             : `<button class="detail-footer-nav primary" disabled title="${cur?.done ? 'Demanda concluída' : 'Última etapa'}"><i data-lucide="${cur?.done ? 'check' : 'chevron-right'}" class="ic-sm"></i></button>`}
@@ -19953,12 +19976,15 @@ function _flagArrivingComments() {
 function buildOwnerPicker(d, owner) {
   const list = wsUsers().slice().sort((a, b) => norm(a.name).localeCompare(norm(b.name)));
   const el = $('detail-owner-picker');
+  if (!el) return;
+  // Mora no rodapé, ao lado da etapa: avatar + primeiro nome (nome completo no title).
   const ownerLabel = owner
-    ? `${avatarHTML(owner)}<span class="owner-name">${esc(owner.name)}</span>`
-    : `<span class="avatar" style="background:var(--surface-3);color:var(--text-muted)">?</span><span class="owner-name" style="color:var(--text-muted)">Sem responsável</span>`;
+    ? `${avatarHTML(owner)}<span class="owner-name">${esc(String(owner.name || '').split(' ')[0])}</span>`
+    : `<span class="avatar" style="background:var(--surface-3);color:var(--text-muted)">?</span><span class="owner-name" style="color:var(--text-muted)">Sem executor</span>`;
+  el.title = owner ? `Executor: ${owner.name}` : 'Sem executor';
   el.innerHTML = `
     <div class="cdrop" id="owner-cdrop">
-      <div class="owner-picker" onclick="toggleCdrop('owner-cdrop', event)">
+      <div class="owner-picker" onclick="toggleCdrop('owner-cdrop', event)" aria-label="Executor da etapa">
         ${ownerLabel}
         <span class="caret"><i data-lucide="chevron-down" class="ic-sm"></i></span>
       </div>
@@ -19970,12 +19996,50 @@ function buildOwnerPicker(d, owner) {
         ${list.map(u => `
           <div class="cdrop-item ${u.id === d.ownerId ? 'active' : ''}" onclick="changeOwner('${u.id}')">
             ${avatarHTML(u)}
-            <span>${esc(u.name)}${u.role ? ' · ' + esc(u.role) : ''}</span>
+            <span>${esc(u.name)}</span>
           </div>`).join('')}
       </div>
     </div>`;
 }
 
+/* Pausar / retomar a demanda (botão ao lado do prazo da etapa). Pausada, o
+   prazo fica congelado; ao retomar, o servidor empurra os prazos pelos dias
+   parados (pausar e retomar no mesmo dia não muda nada). */
+async function toggleDemandPause() {
+  const d = demandById(detailId); if (!d) return;
+  const pausing = !d.pausedAt;
+  const days = pausing ? 0 : pausedDaysOf(d);
+  const ok = await showConfirm(pausing
+    ? {
+        title: 'Pausar demanda',
+        message: 'O prazo desta demanda fica <strong>congelado</strong> enquanto ela estiver pausada: ela não aparece como atrasada. Ao retomar, os prazos andam os dias em que ficou parada.',
+        okLabel: 'Pausar',
+        kind: 'warn',
+      }
+    : {
+        title: 'Retomar demanda',
+        message: days
+          ? `A demanda ficou pausada por <strong>${days} ${days === 1 ? 'dia' : 'dias'}</strong>. Os prazos serão adiados nesse período.`
+          : 'A demanda foi pausada hoje, então os prazos continuam os mesmos.',
+        okLabel: 'Retomar',
+        kind: 'info',
+      });
+  if (!ok) return;
+  try {
+    const upd = await api('/demands/' + d.id, 'PUT', { paused: pausing });
+    patchDemand(upd);
+    _rebaseStagesDraftCurrentStage(upd);
+    toast(pausing ? 'Demanda pausada' : (days ? `Demanda retomada · prazo adiado em ${days} ${days === 1 ? 'dia' : 'dias'}` : 'Demanda retomada'));
+    renderDetail();
+    renderCurrent();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+/* Corta o texto em `max` caracteres com reticências (o nome inteiro vai no title). */
+function _clipLabel(s, max) {
+  const t = String(s || '');
+  return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
+}
 /* Stage picker para o footer */
 function buildStagePicker(d, flow) {
   const el = $('detail-stage-picker');
@@ -19989,7 +20053,7 @@ function buildStagePicker(d, flow) {
     <div class="cdrop" id="stage-cdrop">
       <div class="cdrop-trigger" onclick="toggleCdrop('stage-cdrop', event)">
         ${cur ? `<span class="cdrop-dot" style="background:${cur.color}"></span>` : ''}
-        <span class="cdrop-label">${esc(cur?.label || 'Selecionar etapa')}</span>
+        <span class="cdrop-label" title="${esc(cur?.label || '')}">${esc(_clipLabel(cur?.label || 'Selecionar etapa', 18))}</span>
         <span class="cdrop-caret"><i data-lucide="chevron-down" class="ic-xs"></i></span>
       </div>
       <div class="cdrop-menu">
@@ -21706,6 +21770,8 @@ function describeHistory(h, d) {
     case 'briefing_deleted':   return `excluiu o briefing de criativo`;
     case 'deadline_changed':   return `alterou o prazo final${dt.to ? ' para <strong>' + esc(fmtDate(dt.to)) + '</strong>' : ' (removido)'}`;
     case 'stage_due_changed':  return `alterou o prazo da etapa${dt.to ? ' para <strong>' + esc(fmtDate(dt.to)) + '</strong>' : ' (removido)'}`;
+    case 'paused':             return `<strong>pausou</strong> a demanda (prazo congelado)`;
+    case 'resumed':            return `<strong>retomou</strong> a demanda${dt.byStage ? ' ao mudar de etapa' : ''}${dt.days ? ` · prazos adiados em ${dt.days} ${dt.days === 1 ? 'dia' : 'dias'}` : ''}`;
     case 'flow_changed':       return `alterou o fluxo da demanda`;
     case 'stage_changed':      return `avançou da etapa <strong>${esc(stageLabel(dt.fromId))}</strong> para <strong>${esc(stageLabel(dt.toId))}</strong>`;
     case 'attachment_added':   return `anexou ${dt.kind === 'link' ? 'um link' : 'um arquivo'}: <strong>${esc(dt.name || '')}</strong>`;

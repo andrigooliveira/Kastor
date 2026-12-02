@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-02-pausar-demanda",
+    "date": "2026-12-02",
+    "title": "Pausar uma demanda",
+    "highlights": [
+      "Nos detalhes da demanda, use o botão de pausa ao lado do prazo da etapa. Pausada, o prazo fica congelado e a demanda não aparece como atrasada.",
+      "Para retomar, clique no botão de play. Os prazos são adiados pelos dias em que a demanda ficou parada.",
+      "Pausou e retomou no mesmo dia: o prazo continua o mesmo.",
+      "O executor da etapa agora fica no rodapé, ao lado da etapa. Clique no avatar para trocar."
+    ]
+  },
+  {
     "id": "2026-11-24-varios-formularios-no-apontamento",
     "date": "2026-11-24",
     "title": "Vários formulários no mesmo apontamento",
