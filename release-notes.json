@@ -1,5 +1,18 @@
 [
   {
+    "id": "2026-12-02-pausa-visivel-e-busca",
+    "date": "2026-12-02",
+    "title": "Demandas pausadas à vista e busca nos seletores",
+    "highlights": [
+      "Demandas pausadas ganham o selo Pausada na lista, no quadro e em Minhas Demandas, e o prazo aparece como Congelado.",
+      "Ao pausar, escolha um motivo (como Aguardando cliente) ou escreva o seu. Ele aparece no selo, no Início e no histórico.",
+      "No Início, o bloco Paradas mostra as demandas pausadas com os dias e o motivo.",
+      "O resumo diário avisa as demandas pausadas há 7 dias ou mais, para ninguém esquecer de retomar.",
+      "Nos detalhes, o rodapé mostra quanto faltava quando a demanda parou, em vez de uma data que muda todo dia.",
+      "Seletores de pessoa, projeto e cliente com mais de 5 opções agora têm busca: digite parte do nome e aperte Enter."
+    ]
+  },
+  {
     "id": "2026-12-02-pausar-demanda",
     "date": "2026-12-02",
     "title": "Pausar uma demanda",

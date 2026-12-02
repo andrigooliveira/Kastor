@@ -9729,6 +9729,7 @@ function resumeDemand(d) {
   }
   d.pausedAt = null;
   d.pausedBy = null;
+  d.pauseReason = null;
   return { days };
 }
 function syncCurrentStageDueAnchor(d) {
@@ -10502,7 +10503,8 @@ app.put('/api/demands/:id', requireAuth, (req, res) => {
       if (d.completedAt) return res.status(400).json({ error: 'Demanda concluída não pode ser pausada' });
       d.pausedAt = nowISO();
       d.pausedBy = req.user.id;
-      addHistory(d, req.user.id, 'paused', null);
+      d.pauseReason = String(b.pauseReason || '').trim().slice(0, 120) || null;
+      addHistory(d, req.user.id, 'paused', d.pauseReason ? { reason: d.pauseReason } : null);
     } else {
       const r = resumeDemand(d);
       addHistory(d, req.user.id, 'resumed', { days: r.days, to: d.stageDueDate || null });
@@ -14693,13 +14695,19 @@ function digestBuildForUser(user) {
   // quase nunca é preenchido: o resumo saía vazio e não era enviado.
   // Pausada: prazo congelado — projeta a data somando os dias parados até hoje.
   const due = d => { const x = (d.stageDueDate || d.deadline || '').slice(0, 10); return x && d.pausedAt ? addDays(x, pausedDaysOf(d, todayYmd)) : x; };
-  const overdue = myDemands.filter(d => due(d) && due(d) < todayYmd);
-  const dueToday = myDemands.filter(d => due(d) === todayYmd);
-  const dueSoon = myDemands.filter(d => due(d) && due(d) > todayYmd && due(d) <= in3days);
-  return { overdue, dueToday, dueSoon };
+  // Pausadas não entram em atraso/hoje/próximos: o prazo está congelado.
+  const running = myDemands.filter(d => !d.pausedAt);
+  const overdue = running.filter(d => due(d) && due(d) < todayYmd);
+  const dueToday = running.filter(d => due(d) === todayYmd);
+  const dueSoon = running.filter(d => due(d) && due(d) > todayYmd && due(d) <= in3days);
+  // Pausa esquecida: pausada há LONG_PAUSE_DAYS+ dias entra no resumo pra
+  // alguém decidir retomar (ou concluir). Pausadas recentes ficam de fora.
+  const longPaused = myDemands.filter(d => d.pausedAt && pausedDaysOf(d, todayYmd) >= LONG_PAUSE_DAYS);
+  return { overdue, dueToday, dueSoon, longPaused };
 }
+const LONG_PAUSE_DAYS = 7;
 async function digestSendForUser(user, baseUrl) {
-  const { overdue, dueToday, dueSoon } = digestBuildForUser(user);
+  const { overdue, dueToday, dueSoon, longPaused } = digestBuildForUser(user);
   // Notificações não lidas (via store — não vive em db em memória)
   let unreadNotifs = [];
   try {
@@ -14707,7 +14715,7 @@ async function digestSendForUser(user, baseUrl) {
     unreadNotifs = list.filter(n => !n.read);
   } catch {}
   // Se não há NADA relevante, não envia — evita spam diário vazio.
-  if (!overdue.length && !dueToday.length && !dueSoon.length && !unreadNotifs.length) return false;
+  if (!overdue.length && !dueToday.length && !dueSoon.length && !longPaused.length && !unreadNotifs.length) return false;
   const url = baseUrl || process.env.PUBLIC_URL || '';
   const toItem = d => {
     const st = emailStageOf(d);
@@ -14728,10 +14736,11 @@ async function digestSendForUser(user, baseUrl) {
     firstName: user.name.split(' ')[0], baseUrl: url, todayYmd: today(),
     hour: sched.hour, scheduleLabel: digestScheduleLabel(user),
     overdue: overdue.map(toItem), dueToday: dueToday.map(toItem), dueSoon: dueSoon.map(toItem),
+    longPaused: longPaused.map(d => ({ ...toItem(d), client: d.pauseReason || toItem(d).client, pausedDays: pausedDaysOf(d) })),
     unread: unreadNotifs.map(n => ({ name: n.demandName || tl(NOTIF_SHORT[n.type] || n.type), meta: n.demandName ? tl(NOTIF_SHORT[n.type] || '') : '',
       href: url && n.demandId ? demandLinkFor(url, n.demandId) : null })),
   }));
-  const text = `${tl(_greetFor(sched.hour))}, ${user.name.split(' ')[0]}!\n\n${tl('Em atraso')}: ${overdue.length}\n${tl('Vencem hoje')}: ${dueToday.length}\n${tl('Próximos 3 dias')}: ${dueSoon.length}\n${tl('Notificações não lidas')}: ${unreadNotifs.length}\n\n${tl('Abrir: {0}', url)}`;
+  const text = `${tl(_greetFor(sched.hour))}, ${user.name.split(' ')[0]}!\n\n${tl('Em atraso')}: ${overdue.length}\n${tl('Vencem hoje')}: ${dueToday.length}\n${tl('Próximos 3 dias')}: ${dueSoon.length}\n${longPaused.length ? tl('Pausadas há 7+ dias') + ': ' + longPaused.length + '\n' : ''}${tl('Notificações não lidas')}: ${unreadNotifs.length}\n\n${tl('Abrir: {0}', url)}`;
   try {
     await sendEmail(user.email, subject, html, text);
     return true;
@@ -14780,14 +14789,14 @@ if (_digestBoot.unref) _digestBoot.unref();
    relevante pro user, não envia. Idempotência: `user._lastDiscordDigestSent`. */
 async function sendDiscordDMDigestForUser(user) {
   if (!discordBot.isEnabled() || !user.discordId) return false;
-  const { overdue, dueToday, dueSoon } = digestBuildForUser(user);
+  const { overdue, dueToday, dueSoon, longPaused } = digestBuildForUser(user);
   let unreadNotifs = [];
   try {
     const list = await store.listNotificationsFor(user.id, 50);
     unreadNotifs = list.filter(n => !n.read);
   } catch {}
   // 'empty' = nada a reportar (não envia); true = enviada; false = o Discord recusou.
-  if (!overdue.length && !dueToday.length && !dueSoon.length && !unreadNotifs.length) return 'empty';
+  if (!overdue.length && !dueToday.length && !dueSoon.length && !longPaused.length && !unreadNotifs.length) return 'empty';
   const baseUrl = process.env.PUBLIC_URL || '';
   const fmt = (d) => {
     const proj = db.projects.find(p => p.id === d.projectId);
@@ -14802,6 +14811,7 @@ async function sendDiscordDMDigestForUser(user) {
   if (overdue.length)  fields.push({ name: `🔥 Em atraso (${overdue.length})`,     value: clip(overdue, 8),  inline: false });
   if (dueToday.length) fields.push({ name: `📅 Vencem hoje (${dueToday.length})`,  value: clip(dueToday, 8), inline: false });
   if (dueSoon.length)  fields.push({ name: `⏭️ Próximos 3 dias (${dueSoon.length})`, value: clip(dueSoon, 8),  inline: false });
+  if (longPaused.length) fields.push({ name: `⏸️ Pausadas há ${LONG_PAUSE_DAYS}+ dias (${longPaused.length})`, value: clip(longPaused, 8), inline: false });
   if (unreadNotifs.length) fields.push({ name: `🔔 Notificações não lidas`, value: String(unreadNotifs.length), inline: true });
   const firstName = (user.name || '').split(/\s+/)[0] || user.name || '';
   const payload = {

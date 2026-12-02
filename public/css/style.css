@@ -7129,6 +7129,51 @@ body.is-fullpage #page-notfound.active {
 .detail-footer-pause.is-paused { color: var(--warn); background: var(--warn-dim); border-color: color-mix(in srgb, var(--warn) 45%, var(--hairline)); }
 .detail-footer-pause.is-paused:hover:not(:disabled) { color: var(--warn); background: var(--warn-dim); border-color: var(--warn); }
 .dd-due.is-paused .dd-due-rel { color: var(--warn); display: inline-flex; align-items: center; gap: 3px; }
+/* Prazo congelado (demanda pausada): texto fixo no lugar da data. */
+.detail-footer-due.is-frozen {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  cursor: default; border-style: dashed; border-color: color-mix(in srgb, var(--warn) 45%, var(--hairline));
+  background: var(--warn-dim); line-height: 1.1;
+}
+.detail-footer-due.is-frozen:hover { border-color: color-mix(in srgb, var(--warn) 45%, var(--hairline)); }
+.frozen-label { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); font-weight: 600; color: var(--warn); }
+.frozen-label svg { width: 11px; height: 11px; }
+.frozen-left { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+.detail-footer-due.is-frozen.is-late .frozen-left { color: var(--danger); }
+.dd-paused-value { display: inline-flex; align-items: center; gap: 5px; color: var(--warn); }
+/* Selo "Pausada" em listas, quadro e Minhas Demandas. */
+.pause-chip {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  padding: 1px 6px; border-radius: var(--radius-xs);
+  background: var(--warn-dim); color: var(--warn); font-weight: 600;
+}
+.pause-chip svg { width: 11px; height: 11px; }
+.kanban-card-due.is-paused { color: var(--warn); }
+.mdue--paused .mdue-date { display: inline-flex; align-items: center; gap: 4px; color: var(--warn); }
+.dash-blocked-row.is-paused .dash-blocked-days strong { color: var(--warn); }
+.dash-blocked-pause { display: inline-flex; align-items: center; gap: 3px; color: var(--warn); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Motivo da pausa na confirmação. */
+.pause-reason-label { display: block; margin-top: 14px; font-size: 12px; font-weight: 600; color: var(--text); }
+.pause-reason-label span { font-weight: 400; color: var(--text-muted); }
+.pause-reason-input { margin-top: 6px; width: 100%; }
+.pause-reason-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pause-reason-chip {
+  padding: 3px 9px; border-radius: 999px; border: 1px solid var(--hairline);
+  background: var(--surface-2); color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer;
+}
+.pause-reason-chip:hover { border-color: var(--warn); color: var(--text); }
+/* Busca dentro do menu de executores. */
+.cdrop-search {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; margin: -4px -4px 4px; border-bottom: 1px solid var(--hairline); background: var(--surface);
+  color: var(--text-muted);
+}
+.cdrop-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 13px; }
+/* Busca vale para todos os menus: o dropdown genérico, o executor e o seletor em modal. */
+.filter-cdrop-menu .cdrop-search { margin: -6px -6px 6px; top: -6px; border-radius: var(--radius) var(--radius) 0 0; }
+.picker-search { margin: 0 0 8px; border: 1px solid var(--hairline); border-radius: 8px; }
+.filter-cdrop-item[hidden], .cdrop-item[hidden], .picker-item[hidden] { display: none !important; }
+.cdrop-search-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
 /* Executor da etapa no rodapé, ao lado do dropdown da etapa. */
 .detail-footer-owner { flex-shrink: 0; height: 40px; max-width: 160px; min-width: 0; }
 .detail-footer-owner .cdrop { height: 40px; }
