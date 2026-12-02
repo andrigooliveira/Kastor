@@ -277,7 +277,7 @@ ${button(demandUrl, t('Abrir demanda'))}`;
 
 /* Resumo diário. Itens: { name, href, client, stageLabel, stageColor, due }.
    `unread`: { name, href, meta }. */
-function digest({ firstName: fname, overdue, dueToday, dueSoon, unread, baseUrl, todayYmd, hour = 8, scheduleLabel }) {
+function digest({ firstName: fname, overdue, dueToday, dueSoon, unread, longPaused = [], baseUrl, todayYmd, hour = 8, scheduleLabel }) {
   const tYmd = todayYmd || new Date().toISOString().slice(0, 10);
   const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
   const dateLabel = (() => {
@@ -346,6 +346,7 @@ ${paragraph(intro, 8)}
 ${section(t('Em atraso'), overdue, late)}
 ${section(t('Vencem hoje'), dueToday, todayW)}
 ${section(t('Próximos 3 dias'), dueSoon, soon)}
+${section(t('Pausadas há 7+ dias'), longPaused, it => [t('há {0} dias', it.pausedDays), 'rw-aviso', T.aviso])}
 ${unreadBlock}
 ${button(baseUrl, t('Abrir o reWork'))}`;
   const subject = t('[reWork] Resumo do dia — {0} pra hoje', overdue.length + dueToday.length);

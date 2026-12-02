@@ -1803,6 +1803,11 @@ function applyFilterDropdown(selId, opts = {}) {
   const filtering = !!current.value;
   wrap.classList.toggle('filtering', filtering);
   wrap.dataset.targetSel = selId;
+  // Busca: listas de pessoas, projetos ou clientes com mais de 5 opções. O tipo
+  // vem do opts ou é deduzido pelos ids das opções (pega selects que não marcam
+  // data-cdrop-icon). opts.searchable força ligar/desligar.
+  const searchable = opts.searchable !== undefined ? !!opts.searchable : (options.length > 5 && (
+    opts.userIcon || opts.projectIcon || opts.clientIcon || _optionsAreEntities(options)));
   wrap.innerHTML = `
     <button type="button" class="filter-cdrop-trigger" onclick="toggleFilterCdrop(this.parentElement)">
       ${opts.leadingIcon ? `<i data-lucide="${opts.leadingIcon}" class="ic-sm filter-cdrop-lead"></i>` : ''}
@@ -1811,14 +1816,56 @@ function applyFilterDropdown(selId, opts = {}) {
       <i data-lucide="chevron-down" class="ic-xs"></i>
     </button>
     <div class="filter-cdrop-menu">
+      ${searchable ? `<div class="cdrop-search"><i data-lucide="search" class="ic-xs"></i><input type="text" class="cdrop-search-input" placeholder="Buscar" autocomplete="off"
+        oninput="_filterCdropSearch(this)" onkeydown="_cdropSearchKeys(event, this)"></div>` : ''}
       ${options.map(o => `
-        <div class="filter-cdrop-item ${o.value === value ? 'active' : ''} ${o.isDefault ? 'is-default' : ''}" onclick="pickFilterCdrop('${esc(selId)}', this.dataset.v)" data-v="${esc(o.value)}">
+        <div class="filter-cdrop-item ${o.value === value ? 'active' : ''} ${o.isDefault ? 'is-default' : ''}" onclick="pickFilterCdrop('${esc(selId)}', this.dataset.v)" data-v="${esc(o.value)}"${searchable ? ` data-search="${esc(norm(o.label || ''))}"` : ''}>
           ${o.avatar || ''}
           <span>${esc(o.label)}</span>
           ${o.isDefault ? '<span class="filter-cdrop-default-tag">Padrão</span>' : ''}
         </div>`).join('')}
     </div>
   `;
+}
+/* As opções são pessoas, projetos ou clientes? (maioria dos ids bate) */
+function _optionsAreEntities(options) {
+  const vals = options.map(o => o.value).filter(Boolean);
+  if (!vals.length) return false;
+  const hit = vals.filter(v => userById(v) || projectById(v) || (clients || []).some(c => c.id === v)).length;
+  return hit / vals.length >= 0.6;
+}
+/* Busca dentro de um menu de dropdown (filter-cdrop, executor, seletor em modal).
+   Itens com data-search (nome normalizado) somem quando não batem. */
+function _filterCdropSearch(input) {
+  const menu = input.closest('.filter-cdrop-menu, .cdrop-menu, .picker-list-wrap');
+  if (!menu) return;
+  const k = norm(input.value || '').trim();
+  let shown = 0;
+  menu.querySelectorAll('[data-search]').forEach(el => {
+    const hide = !!k && !el.dataset.search.includes(k);
+    el.hidden = hide;
+    if (!hide) shown++;
+  });
+  let empty = menu.querySelector('.cdrop-search-empty');
+  if (!shown) {
+    if (!empty) { empty = document.createElement('div'); empty.className = 'cdrop-search-empty'; menu.appendChild(empty); }
+    empty.textContent = 'Nada encontrado';
+  } else if (empty) empty.remove();
+}
+/* Enter escolhe o primeiro visível; Esc fecha o menu. */
+function _cdropSearchKeys(ev, input) {
+  const menu = input.closest('.filter-cdrop-menu, .cdrop-menu, .picker-list-wrap');
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    const wrap = menu?._ownerWrap || input.closest('.filter-cdrop, .cdrop');
+    if (wrap) { wrap.classList.remove('open'); if (wrap.classList.contains('filter-cdrop')) _resetFilterCdropMenu(wrap); }
+    else if (input.closest('#picker-modal')) closeModal('picker-modal');
+    return;
+  }
+  if (ev.key !== 'Enter') return;
+  ev.preventDefault();
+  const first = menu && [...menu.querySelectorAll('[data-search]')].find(el => !el.hidden);
+  if (first) first.click();
 }
 function toggleFilterCdrop(wrap) {
   // Fecha outros popovers "irmãos" — mas NÃO fecha o AF pop se o cdrop
@@ -1835,6 +1882,9 @@ function toggleFilterCdrop(wrap) {
   wrap.classList.toggle('open', willOpen);
   if (willOpen) {
     _positionFilterCdropMenu(wrap);
+    // Com busca: limpa e põe o cursor nela ao abrir.
+    const s = (wrap._portalMenu || wrap).querySelector('.cdrop-search-input');
+    if (s) { s.value = ''; _filterCdropSearch(s); setTimeout(() => s.focus(), 0); }
   } else {
     _resetFilterCdropMenu(wrap);
   }
@@ -12206,6 +12256,11 @@ function renderDashBlocked(mineActive) {
     if (!flow) return;
     const stage = activeStagesOf(d, flow).find(s => s.id === d.status);
     if (!stage) return;
+    // Pausadas entram sempre, à frente das travadas, com os dias de pausa.
+    if (d.pausedAt) {
+      items.push({ d, stage, ownerId: d.pausedBy || d.ownerId, days: pausedDaysOf(d), paused: true });
+      return;
+    }
     const owner = resolveStageOwnerId(d, stage);
     if (!owner || owner === me.id) return; // se sou eu ou ninguém, não é bloqueio
     if (!d.stageEnteredAt) return;
@@ -12213,8 +12268,11 @@ function renderDashBlocked(mineActive) {
     if (days < 3) return;
     items.push({ d, stage, ownerId: owner, days });
   });
-  items.sort((a, b) => b.days - a.days);
-  if (sub) sub.textContent = items.length ? `${items.length} parada${items.length === 1 ? '' : 's'} há 3+ dias` : '';
+  items.sort((a, b) => (b.paused ? 1 : 0) - (a.paused ? 1 : 0) || b.days - a.days);
+  if (sub) {
+    const nP = items.filter(i => i.paused).length, nB = items.length - nP;
+    sub.textContent = [nP ? `${nP} pausada${nP === 1 ? '' : 's'}` : '', nB ? `${nB} parada${nB === 1 ? '' : 's'} há 3+ dias` : ''].filter(Boolean).join(' · ');
+  }
   if (!items.length) {
     el.innerHTML = `<div class="dash-empty-inline"><i data-lucide="check" class="ic-sm"></i> Nada travado.</div>`;
     return;
@@ -12227,15 +12285,15 @@ function renderDashBlocked(mineActive) {
     : '';
   el.innerHTML = html + more;
 }
-function _dashBlockedRowHtml({ d, stage, ownerId, days }) {
+function _dashBlockedRowHtml({ d, stage, ownerId, days, paused }) {
   const owner = userById(ownerId);
-  return `<div class="dash-blocked-row" onclick="closeModal('dash-more-modal'); showDetail('${esc(d.id)}')">
-    <div class="dash-blocked-days"><strong>${days}</strong><span>d</span></div>
+  return `<div class="dash-blocked-row${paused ? ' is-paused' : ''}" onclick="closeModal('dash-more-modal'); showDetail('${esc(d.id)}')">
+    <div class="dash-blocked-days" title="${paused ? esc(pauseSummary(d)) : `Parada há ${days} dias`}"><strong>${days}</strong><span>d</span></div>
     <div class="dash-blocked-body">
       <div class="dash-blocked-name">${esc(d.name)}</div>
-      <div class="dash-blocked-meta"><span class="pill-dot" style="background:${stage.color}"></span>${esc(stage.label)}</div>
+      <div class="dash-blocked-meta"><span class="pill-dot" style="background:${stage.color}"></span>${esc(stage.label)}${paused ? `<span class="dash-blocked-pause"><i data-lucide="pause" class="ic-xs"></i>${esc(d.pauseReason || 'Pausada')}</span>` : ''}</div>
     </div>
-    <div class="dash-blocked-owner" title="Com ${esc(owner?.name || '—')}">${avatarHTML(owner, 'avatar avatar-xs')}</div>
+    <div class="dash-blocked-owner" title="${paused ? 'Pausada por' : 'Com'} ${esc(owner?.name || '—')}">${avatarHTML(owner, 'avatar avatar-xs')}</div>
   </div>`;
 }
 function openDashBlockedAll() {
@@ -14592,12 +14650,25 @@ function demandHasNews(d) {
 function newsDotHTML(d) {
   return demandHasNews(d) ? '<span class="news-dot" title="Novidade desde a sua última visita" aria-label="Novidade"></span>' : '';
 }
+/* Texto curto da pausa: "Pausada há 3 dias · Aguardando cliente". */
+function pauseSummary(d) {
+  if (!d || !d.pausedAt) return '';
+  const n = pausedDaysOf(d);
+  const since = n === 0 ? 'Pausada hoje' : `Pausada há ${n} ${n === 1 ? 'dia' : 'dias'}`;
+  return d.pauseReason ? `${since} · ${d.pauseReason}` : since;
+}
+/* Selo "Pausada" nas listas, no quadro e em Minhas Demandas. */
+function pausedChipHTML(d) {
+  if (!d || !d.pausedAt || isDone(d)) return '';
+  return `<span class="pause-chip" title="${esc(pauseSummary(d))}"><i data-lucide="pause"></i>Pausada</span>`;
+}
 function demandSignalsHTML(d) {
+  const pause = pausedChipHTML(d);
   const m = demandListMeta(d);
-  if (!m || (!m.comments && !m.files)) return '';
   const bit = (icon, n, one, many) => n
     ? `<span class="dsig-item" title="${n} ${n === 1 ? one : many}"><i data-lucide="${icon}"></i>${n}</span>` : '';
-  return `<span class="dsig">${bit('message-square', m.comments, 'comentário', 'comentários')}${bit('paperclip', m.files, 'arquivo', 'arquivos')}</span>`;
+  const bits = m ? bit('message-square', m.comments, 'comentário', 'comentários') + bit('paperclip', m.files, 'arquivo', 'arquivos') : '';
+  return (pause || bits) ? `<span class="dsig">${pause}${bits}</span>` : '';
 }
 
 /* Prévia ao parar o mouse numa demanda da lista, do Kanban ou de Minhas
@@ -14869,7 +14940,9 @@ function renderList() {
     const stageCell = stage
       ? `<div class="mstage-cell"><span class="mstage" style="--stage-color:${stageColor}">${esc(stage.label)}</span></div>`
       : '<span class="mmuted">—</span>';
-    const dueCell = due
+    const dueCell = (d.pausedAt && !stageOf(d)?.done)
+      ? `<div class="mdue mdue--paused" title="${esc(pauseSummary(d))}"><div class="mdue-line"><span class="mdue-date"><i data-lucide="pause" class="ic-xs"></i>Congelado</span></div></div>`
+      : due
       ? `<div class="mdue">
            <div class="mdue-line"><span class="mdue-date">${esc(fmtDateShort(due))}</span>${rel ? `<span class="mdue-rel">${esc(rel)}</span>` : ''}</div>
            <div class="mdue-bar"><span class="mdue-bar-fill" style="width:${barFill}%"></span></div>
@@ -15238,7 +15311,9 @@ function kanbanCard(d) {
     </div>`;
   }
   const dueBlock = due
-    ? `<span class="kanban-card-due ${late ? 'late' : ''}"><i data-lucide="${late ? 'alert-triangle' : 'calendar'}" class="ic-xs"></i> ${esc(fmtDate(due))}</span>`
+    ? (d.pausedAt && !isDone(d)
+      ? `<span class="kanban-card-due is-paused" title="${esc(pauseSummary(d))}"><i data-lucide="pause" class="ic-xs"></i> Congelado</span>`
+      : `<span class="kanban-card-due ${late ? 'late' : ''}"><i data-lucide="${late ? 'alert-triangle' : 'calendar'}" class="ic-xs"></i> ${esc(fmtDate(due))}</span>`)
     : '';
   return `
     <div class="kanban-card" draggable="true" data-demand-id="${d.id}" style="--card-stage:${esc(stageColor)}" onclick="showDetail('${d.id}')">
@@ -15605,7 +15680,9 @@ function renderMine() {
         rel = `em ${days}d`;
       }
     }
-    const dueCell = due
+    const dueCell = (d.pausedAt && !stageOf(d)?.done)
+      ? `<div class="mdue mdue--paused" title="${esc(pauseSummary(d))}"><div class="mdue-line"><span class="mdue-date"><i data-lucide="pause" class="ic-xs"></i>Congelado</span></div></div>`
+      : due
       ? `<div class="mdue">
            <div class="mdue-line"><span class="mdue-date">${esc(fmtDateShort(due))}</span>${rel ? `<span class="mdue-rel">${esc(rel)}</span>` : ''}</div>
            <div class="mdue-bar"><span class="mdue-bar-fill" style="width:${barFill}%"></span></div>
@@ -19509,18 +19586,15 @@ function renderDetail() {
       }).join('')}</div>
       <div class="appt-sub-title">Recentes</div>`
     : '';
-  // Prazo da etapa com distância de hoje ("há 2 dias" em vermelho).
-  const stageDueHtml = (() => {
-    if (!d.stageDueDate) return '<span class="dd-ribbon-muted">—</span>';
-    const due = effDue({ stageDueDate: d.stageDueDate, pausedAt: d.pausedAt }).slice(0, 10);
-    const days = Math.round((Date.parse(due + 'T00:00:00') - Date.parse(todayStr() + 'T00:00:00')) / 864e5);
-    const open = !isDone(d);
-    if (open && d.pausedAt) {
-      return `<span class="dd-due is-paused">${esc(fmtDate(due))}<span class="dd-due-rel"><i data-lucide="pause" class="ic-xs"></i> pausada</span></span>`;
-    }
-    const rel = !open ? '' : days < 0 ? `há ${-days} ${days === -1 ? 'dia' : 'dias'}` : days === 0 ? 'hoje' : days === 1 ? 'amanhã' : `em ${days} dias`;
-    const cls = !open ? '' : days < 0 ? ' is-late' : days <= 1 ? ' is-soon' : '';
-    return `<span class="dd-due${cls}">${esc(fmtDate(due))}${rel ? `<span class="dd-due-rel">${esc(rel)}</span>` : ''}</span>`;
+  // Pausada: o rodapé mostra quanto faltava quando parou (fixo), em vez de uma
+  // data que anda sozinha a cada dia parado.
+  const frozenDueHtml = (() => {
+    if (!d.pausedAt || isDone(d)) return '';
+    if (!d.stageDueDate) return `<div class="detail-footer-due is-frozen" id="detail-stage-due" title="${esc(pauseSummary(d))}"><span class="frozen-label"><i data-lucide="pause" class="ic-xs"></i>Congelado</span><span class="frozen-left">sem prazo</span></div>`;
+    const left = Math.round((Date.parse(d.stageDueDate.slice(0, 10) + 'T12:00:00') - Date.parse(_ymdLocal(new Date(d.pausedAt)) + 'T12:00:00')) / 864e5);
+    const txt = left > 1 ? `faltavam ${left} dias` : left === 1 ? 'faltava 1 dia' : left === 0 ? 'vencia no dia' : `${-left} ${left === -1 ? 'dia' : 'dias'} de atraso`;
+    return `<div class="detail-footer-due is-frozen${left < 0 ? ' is-late' : ''}" id="detail-stage-due" title="Prazo congelado · ${esc(pauseSummary(d))}. Ao retomar, a data anda os dias parados.">
+      <span class="frozen-label"><i data-lucide="pause" class="ic-xs"></i>Congelado</span><span class="frozen-left">${txt}</span></div>`;
   })();
   const checklistItems = d.checklist || [];
   const checklistDone = checklistItems.filter(i => i.done).length;
@@ -19677,9 +19751,9 @@ function renderDetail() {
             <div class="dd-ribbon-label">Prioridade</div>
             <div class="dd-ribbon-value">${priorityPill(d.priority)}</div>
           </div>
-          ${stage ? `<div class="dd-ribbon-item">
-            <div class="dd-ribbon-label">Prazo da etapa</div>
-            <div class="dd-ribbon-value">${stageDueHtml}</div>
+          ${d.pausedAt && !isDone(d) ? `<div class="dd-ribbon-item">
+            <div class="dd-ribbon-label">Pausada</div>
+            <div class="dd-ribbon-value dd-paused-value"><i data-lucide="pause" class="ic-xs"></i>${esc(pauseSummary(d).replace(/^Pausada /, ''))}</div>
           </div>` : ''}
           <div class="dd-ribbon-item">
             <div class="dd-ribbon-label">Criada em</div>
@@ -19790,7 +19864,7 @@ function renderDetail() {
           <div id="detail-stage-picker" class="detail-footer-stage-picker"></div>
           <div id="detail-owner-picker" class="detail-footer-owner" title="Executor da etapa"></div>
           ${d.pausedAt && !isDone(d)
-            ? `<input type="date" class="detail-footer-due is-paused" id="detail-stage-due" value="${d.stageDueDate ? effDue({ stageDueDate: d.stageDueDate, pausedAt: d.pausedAt }) : ''}" disabled title="Prazo congelado enquanto a demanda está pausada">`
+            ? frozenDueHtml
             : `<input type="date" class="detail-footer-due" id="detail-stage-due" value="${d.stageDueDate || ''}" onchange="markDetailDirty('stageDue'); commitDetailEdits()" title="Prazo da etapa atual">`}
           ${!isDone(d) ? (d.pausedAt
             ? `<button class="detail-footer-nav detail-footer-pause is-paused" onclick="toggleDemandPause()" title="Retomar demanda (pausada ${esc(fmtRelativeTime(d.pausedAt))})" aria-label="Retomar demanda"><i data-lucide="play" class="ic-sm"></i></button>`
@@ -19984,17 +20058,19 @@ function buildOwnerPicker(d, owner) {
   el.title = owner ? `Executor: ${owner.name}` : 'Sem executor';
   el.innerHTML = `
     <div class="cdrop" id="owner-cdrop">
-      <div class="owner-picker" onclick="toggleCdrop('owner-cdrop', event)" aria-label="Executor da etapa">
+      <div class="owner-picker" onclick="toggleCdrop('owner-cdrop', event); _focusOwnerSearch()" aria-label="Executor da etapa">
         ${ownerLabel}
         <span class="caret"><i data-lucide="chevron-down" class="ic-sm"></i></span>
       </div>
       <div class="cdrop-menu">
+        ${list.length > 5 ? `<div class="cdrop-search"><i data-lucide="search" class="ic-xs"></i><input type="text" id="owner-cdrop-search" class="cdrop-search-input" placeholder="Buscar" autocomplete="off"
+          oninput="_filterCdropSearch(this)" onkeydown="_cdropSearchKeys(event, this)"></div>` : ''}
         <div class="cdrop-item ${!d.ownerId ? 'active' : ''}" onclick="changeOwner(null)">
           <span class="avatar" style="background:var(--surface-3);color:var(--text-muted)">?</span>
           <span>Sem responsável</span>
         </div>
         ${list.map(u => `
-          <div class="cdrop-item ${u.id === d.ownerId ? 'active' : ''}" onclick="changeOwner('${u.id}')">
+          <div class="cdrop-item ${u.id === d.ownerId ? 'active' : ''}" data-search="${esc(norm(u.name))}" onclick="changeOwner('${u.id}')">
             ${avatarHTML(u)}
             <span>${esc(u.name)}</span>
           </div>`).join('')}
@@ -20005,14 +20081,20 @@ function buildOwnerPicker(d, owner) {
 /* Pausar / retomar a demanda (botão ao lado do prazo da etapa). Pausada, o
    prazo fica congelado; ao retomar, o servidor empurra os prazos pelos dias
    parados (pausar e retomar no mesmo dia não muda nada). */
+const PAUSE_REASONS = ['Aguardando cliente', 'Aguardando material', 'Aguardando aprovação', 'Prioridade mudou'];
 async function toggleDemandPause() {
   const d = demandById(detailId); if (!d) return;
   const pausing = !d.pausedAt;
   const days = pausing ? 0 : pausedDaysOf(d);
+  if (pausing) setTimeout(() => document.getElementById('pause-reason-input')?.focus(), 80);
   const ok = await showConfirm(pausing
     ? {
         title: 'Pausar demanda',
-        message: 'O prazo desta demanda fica <strong>congelado</strong> enquanto ela estiver pausada: ela não aparece como atrasada. Ao retomar, os prazos andam os dias em que ficou parada.',
+        message: `O prazo desta demanda fica <strong>congelado</strong> enquanto ela estiver pausada: ela não aparece como atrasada. Ao retomar, os prazos andam os dias em que ficou parada.
+          <label class="pause-reason-label" for="pause-reason-input">Motivo <span>(opcional)</span></label>
+          <input class="form-control pause-reason-input" id="pause-reason-input" type="text" maxlength="120" placeholder="Ex.: aguardando cliente" autocomplete="off"
+                 onkeydown="if (event.key === 'Enter') { event.preventDefault(); confirmAccept(); }">
+          <div class="pause-reason-chips">${PAUSE_REASONS.map(r => `<button type="button" class="pause-reason-chip" onclick="const i = document.getElementById('pause-reason-input'); i.value = this.textContent; i.focus()">${esc(r)}</button>`).join('')}</div>`,
         okLabel: 'Pausar',
         kind: 'warn',
       }
@@ -20025,8 +20107,9 @@ async function toggleDemandPause() {
         kind: 'info',
       });
   if (!ok) return;
+  const reason = pausing ? (document.getElementById('pause-reason-input')?.value || '').trim() : '';
   try {
-    const upd = await api('/demands/' + d.id, 'PUT', { paused: pausing });
+    const upd = await api('/demands/' + d.id, 'PUT', pausing ? { paused: true, pauseReason: reason || null } : { paused: false });
     patchDemand(upd);
     _rebaseStagesDraftCurrentStage(upd);
     toast(pausing ? 'Demanda pausada' : (days ? `Demanda retomada · prazo adiado em ${days} ${days === 1 ? 'dia' : 'dias'}` : 'Demanda retomada'));
@@ -20035,6 +20118,14 @@ async function toggleDemandPause() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+/* Busca na lista de executores (aparece com mais de 5 pessoas). Enter escolhe
+   a primeira pessoa visível; Esc fecha. */
+function _focusOwnerSearch() {
+  const i = document.getElementById('owner-cdrop-search');
+  if (!i || !document.getElementById('owner-cdrop')?.classList.contains('open')) return;
+  i.value = ''; _filterCdropSearch(i);
+  setTimeout(() => i.focus(), 0);
+}
 /* Corta o texto em `max` caracteres com reticências (o nome inteiro vai no title). */
 function _clipLabel(s, max) {
   const t = String(s || '');
@@ -21770,7 +21861,7 @@ function describeHistory(h, d) {
     case 'briefing_deleted':   return `excluiu o briefing de criativo`;
     case 'deadline_changed':   return `alterou o prazo final${dt.to ? ' para <strong>' + esc(fmtDate(dt.to)) + '</strong>' : ' (removido)'}`;
     case 'stage_due_changed':  return `alterou o prazo da etapa${dt.to ? ' para <strong>' + esc(fmtDate(dt.to)) + '</strong>' : ' (removido)'}`;
-    case 'paused':             return `<strong>pausou</strong> a demanda (prazo congelado)`;
+    case 'paused':             return `<strong>pausou</strong> a demanda (prazo congelado)${dt.reason ? ': <strong>' + esc(dt.reason) + '</strong>' : ''}`;
     case 'resumed':            return `<strong>retomou</strong> a demanda${dt.byStage ? ' ao mudar de etapa' : ''}${dt.days ? ` · prazos adiados em ${dt.days} ${dt.days === 1 ? 'dia' : 'dias'}` : ''}`;
     case 'flow_changed':       return `alterou o fluxo da demanda`;
     case 'stage_changed':      return `avançou da etapa <strong>${esc(stageLabel(dt.fromId))}</strong> para <strong>${esc(stageLabel(dt.toId))}</strong>`;
@@ -36583,7 +36674,14 @@ function showCustomPicker(title, message, options, onPick) {
   }
   $('picker-title').textContent = title;
   $('picker-message').textContent = message;
-  $('picker-list').innerHTML = options.map(o => `<button type="button" class="picker-item" data-val="${esc(String(o.value))}">${esc(o.label)}</button>`).join('');
+  // Busca no seletor quando a lista é de pessoas/projetos/clientes e passa de 5.
+  const searchable = options.length > 5 && _optionsAreEntities(options);
+  const list = $('picker-list');
+  list.classList.toggle('picker-list-wrap', searchable);
+  list.innerHTML = (searchable ? `<div class="cdrop-search picker-search"><i data-lucide="search" class="ic-xs"></i><input type="text" class="cdrop-search-input" placeholder="Buscar" autocomplete="off"
+      oninput="_filterCdropSearch(this)" onkeydown="_cdropSearchKeys(event, this)"></div>` : '')
+    + options.map(o => `<button type="button" class="picker-item" data-val="${esc(String(o.value))}"${searchable ? ` data-search="${esc(norm(o.label || ''))}"` : ''}>${esc(o.label)}</button>`).join('');
+  if (searchable) setTimeout(() => list.querySelector('.cdrop-search-input')?.focus(), 80);
   $('picker-list').querySelectorAll('.picker-item').forEach(btn => {
     btn.addEventListener('click', () => {
       const v = btn.dataset.val;
