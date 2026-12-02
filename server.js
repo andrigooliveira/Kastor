@@ -9693,6 +9693,44 @@ function syncCurrentStageResponsible(d) {
   if (!d.stageResponsibles || typeof d.stageResponsibles !== 'object') d.stageResponsibles = {};
   d.stageResponsibles[d.status] = d.ownerId || null;
 }
+/* Dias corridos em que a demanda ficou pausada (data local de pausa → hoje).
+   Pausou e retomou no mesmo dia = 0. */
+function pausedDaysOf(d, todayYmd) {
+  if (!d || !d.pausedAt) return 0;
+  const from = _ymdOf(new Date(d.pausedAt));
+  const ms = Date.parse((todayYmd || today()) + 'T12:00:00') - Date.parse(from + 'T12:00:00');
+  return Math.max(0, Math.round(ms / 864e5));
+}
+/* Retoma uma demanda pausada: empurra o prazo da etapa atual, o prazo final e
+   as datas-âncora de etapas que ainda vêm pela frente (>= dia da pausa) pelos
+   dias parados. Limpa o estado de pausa. Retorna { days }. */
+function resumeDemand(d) {
+  const days = pausedDaysOf(d);
+  if (days > 0) {
+    const pausedYmd = _ymdOf(new Date(d.pausedAt));
+    const shift = ymd => (ymd ? addDays(String(ymd).slice(0, 10), days) : ymd);
+    if (d.stageDueDate) {
+      d.stageDueDate = shift(d.stageDueDate);
+      const last = Array.isArray(d.stageHistory) ? d.stageHistory[d.stageHistory.length - 1] : null;
+      if (last && !last.leftAt) last.dueDate = d.stageDueDate;
+    }
+    if (d.deadline) d.deadline = shift(d.deadline);
+    if (d.stageOverrides && typeof d.stageOverrides === 'object') {
+      for (const ov of Object.values(d.stageOverrides)) {
+        if (ov && ov.deadlineDate && String(ov.deadlineDate).slice(0, 10) >= pausedYmd) ov.deadlineDate = shift(ov.deadlineDate);
+      }
+    }
+    if (Array.isArray(d.stageAdditions)) {
+      for (const a of d.stageAdditions) {
+        if (a && a.deadlineDate && String(a.deadlineDate).slice(0, 10) >= pausedYmd) a.deadlineDate = shift(a.deadlineDate);
+      }
+    }
+    syncCurrentStageDueAnchor(d);
+  }
+  d.pausedAt = null;
+  d.pausedBy = null;
+  return { days };
+}
 function syncCurrentStageDueAnchor(d) {
   if (!d.status) return;
   const addition = (Array.isArray(d.stageAdditions) ? d.stageAdditions : []).find(a => a.id === d.status);
@@ -10457,6 +10495,19 @@ app.put('/api/demands/:id', requireAuth, (req, res) => {
     if (Number.isFinite(n)) d.kanbanOrder = n;
     else if (b.kanbanOrder === null) d.kanbanOrder = null;
   }
+  // Pausar / retomar: enquanto pausada o prazo fica congelado (não conta atraso).
+  // Ao retomar, os prazos andam os dias que ela ficou parada.
+  if (b.paused !== undefined && !!b.paused !== !!d.pausedAt) {
+    if (b.paused) {
+      if (d.completedAt) return res.status(400).json({ error: 'Demanda concluída não pode ser pausada' });
+      d.pausedAt = nowISO();
+      d.pausedBy = req.user.id;
+      addHistory(d, req.user.id, 'paused', null);
+    } else {
+      const r = resumeDemand(d);
+      addHistory(d, req.user.id, 'resumed', { days: r.days, to: d.stageDueDate || null });
+    }
+  }
   if (b.stageDueDate !== undefined && (b.stageDueDate || null) !== d.stageDueDate) {
     const oldDue = d.stageDueDate;
     d.stageDueDate = b.stageDueDate || null;
@@ -10491,6 +10542,11 @@ app.put('/api/demands/:id', requireAuth, (req, res) => {
     const oldStageId = d.status;
     const prevStage = stageByIdForDemand(flow, d, oldStageId);
     stageChangeCtx = { prevStage, stage };
+    // Mudou de etapa com a demanda pausada: retoma antes (ajusta o prazo final).
+    if (d.pausedAt) {
+      const r = resumeDemand(d);
+      addHistory(d, req.user.id, 'resumed', { days: r.days, to: null, byStage: true });
+    }
     const ownerBeforeStage = d.ownerId;
     // fecha a etapa anterior no histórico
     const prev = d.stageHistory[d.stageHistory.length - 1];
@@ -14635,7 +14691,8 @@ function digestBuildForUser(user) {
   // Prazo efetivo = prazo da etapa atual (o que o time usa), com o prazo final
   // de reserva — mesma regra do app (effDue). Antes só olhava d.deadline, que
   // quase nunca é preenchido: o resumo saía vazio e não era enviado.
-  const due = d => (d.stageDueDate || d.deadline || '').slice(0, 10);
+  // Pausada: prazo congelado — projeta a data somando os dias parados até hoje.
+  const due = d => { const x = (d.stageDueDate || d.deadline || '').slice(0, 10); return x && d.pausedAt ? addDays(x, pausedDaysOf(d, todayYmd)) : x; };
   const overdue = myDemands.filter(d => due(d) && due(d) < todayYmd);
   const dueToday = myDemands.filter(d => due(d) === todayYmd);
   const dueSoon = myDemands.filter(d => due(d) && due(d) > todayYmd && due(d) <= in3days);
@@ -15020,7 +15077,7 @@ function _godmodeStatsFor(userId) {
       }
       // Atrasos: demanda tem prazo? já venceu (aberta) OU foi concluída depois?
       const deadline = d.stageDueDate || d.deadline || null;
-      if (deadline) {
+      if (deadline && !d.pausedAt) {
         demandsWithDeadline++;
         const deadlineTs = Date.parse(deadline.slice(0, 10) + 'T23:59:59');
         if (d.completedAt) {

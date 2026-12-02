@@ -7123,6 +7123,43 @@ body.is-fullpage #page-notfound.active {
 }
 .detail-footer-due:hover { border-color: var(--accent); }
 .detail-footer-due:focus { outline: none; border-color: var(--accent); }
+/* Pausada: data congelada (somente leitura) e botão em tom de aviso. */
+.detail-footer-due.is-paused { cursor: not-allowed; color: var(--text-muted); border-style: dashed; }
+.detail-footer-due.is-paused:hover { border-color: var(--hairline); }
+.detail-footer-pause.is-paused { color: var(--warn); background: var(--warn-dim); border-color: color-mix(in srgb, var(--warn) 45%, var(--hairline)); }
+.detail-footer-pause.is-paused:hover:not(:disabled) { color: var(--warn); background: var(--warn-dim); border-color: var(--warn); }
+.dd-due.is-paused .dd-due-rel { color: var(--warn); display: inline-flex; align-items: center; gap: 3px; }
+/* Executor da etapa no rodapé, ao lado do dropdown da etapa. */
+.detail-footer-owner { flex-shrink: 0; height: 40px; max-width: 160px; min-width: 0; }
+.detail-footer-owner .cdrop { height: 40px; }
+.detail-footer-owner .owner-picker {
+  height: 40px; box-sizing: border-box; padding: 0 10px 0 6px; gap: 8px;
+  border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface);
+}
+.detail-footer-owner .owner-picker:hover { border-color: var(--accent); }
+.detail-footer-owner .owner-picker .avatar { width: 26px; height: 26px; }
+.detail-footer-owner .owner-picker .owner-name {
+  text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 600;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.detail-footer-owner .cdrop-menu { min-width: 240px; left: auto; right: 0; max-height: 320px; overflow-y: auto; }
+.detail-footer-stage-picker { min-width: 120px; }
+.detail-footer-stage-picker .cdrop-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+/* Prazo mais estreito: só cabe a data (dd/mm/aaaa). */
+.detail-footer-v2 .detail-footer-due { width: 104px; padding: 0 8px; }
+/* Coluna média: executor só com avatar. */
+@container detail-right (max-width: 680px) {
+  .detail-footer-owner .owner-picker .owner-name,
+  .detail-footer-owner .owner-picker .caret { display: none; }
+  .detail-footer-owner .owner-picker { padding: 0 6px; }
+}
+/* Coluna estreita: etapa + executor numa linha; navegação, prazo e pausa na outra. */
+@container detail-right (max-width: 440px) {
+  .detail-footer-v2 { flex-wrap: wrap; padding-left: 16px; padding-right: 16px; }
+  .detail-footer-stage-picker { order: -2; flex: 1 1 calc(100% - 60px); }
+  .detail-footer-owner { order: -1; }
+  .detail-footer-due { flex: 1 1 0; width: auto; min-width: 0; }
+}
 
 /* Editor de etapas dentro da tab. */
 .stages-edit-inline { display: flex; flex-direction: column; gap: 14px; }
@@ -20456,6 +20493,10 @@ body.dv-resizing[data-dv-resize="se"] * { cursor: nwse-resize !important; }
   .detail-footer-nav { width: 44px; height: 44px; border-radius: 12px; }
   .detail-footer-stage-picker, .detail-footer-stage-picker .cdrop { height: 44px; }
   .detail-footer-due { height: 44px; max-width: 128px; font-size: 13px; }
+  /* Celular: executor só com o avatar pra caber etapa + prazo + pausa. */
+  .detail-footer-owner, .detail-footer-owner .cdrop, .detail-footer-owner .owner-picker { height: 44px; }
+  .detail-footer-owner .owner-picker .owner-name, .detail-footer-owner .owner-picker .caret { display: none; }
+  .detail-footer-owner .owner-picker { padding: 0 8px; }
   /* Topo do detalhe: voltar + setas entre minhas demandas */
   .topbar-mine-nav { margin-right: auto; }
 }
