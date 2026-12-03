@@ -19478,8 +19478,12 @@ function renderDetail() {
   const _allComments = d.comments || [];
   const _commentIds = new Set(_allComments.map(c => c.id));
   const _byDate = (a, b) => (a.createdAt || '').localeCompare(b.createdAt || '');
+  // Fixados vão pro topo (o mais recente fixado primeiro), independente da ordem.
+  const _isPinned = c => !!c.pinnedAt && !c.deleted && !c.parentId;
   const _roots = _allComments.filter(c => !c.parentId || !_commentIds.has(c.parentId)).sort((a, b) =>
-    detailCommentSort === 'newest' ? _byDate(b, a) : _byDate(a, b));
+    (_isPinned(b) - _isPinned(a))
+    || (_isPinned(a) && _isPinned(b) ? (b.pinnedAt || '').localeCompare(a.pinnedAt || '') : 0)
+    || (detailCommentSort === 'newest' ? _byDate(b, a) : _byDate(a, b)));
   if (commentReplyTo && (commentReplyTo.demandId !== d.id || !_commentIds.has(commentReplyTo.rootId))) commentReplyTo = null;
   const replyRootId = commentReplyTo ? commentReplyTo.rootId : null;
   // Layout estilo fórum: cabeçalho enxuto (avatar · nome · tempo · menu),
@@ -19510,6 +19514,14 @@ function renderDetail() {
     const canEdit = c.userId === me.id;
     // Moderador tem poder de moderação — pode excluir comentário de qualquer um.
     const canDel = c.userId === me.id || me.isAdmin || me.isModerator;
+    // Fixar: qualquer um, só na raiz da conversa. Desafixar: quem fixou ou moderador.
+    const pinned = _isPinned(c);
+    const canPin = !c.parentId && !pinned;
+    const canUnpin = pinned && (c.pinnedBy === me.id || me.isAdmin || me.isModerator);
+    const pinner = pinned ? userById(c.pinnedBy) : null;
+    const pinTag = pinned
+      ? `<span class="chat-comment-pinned" title="${esc(`Fixado por ${pinner?.name || '—'} em ${fmtDateTime(c.pinnedAt)}`)}"><i data-lucide="pin" class="ic-xs"></i>Fixado</span>`
+      : '';
     let text;
     if (c.format === 'html') {
       // Servidor já sanitizou. Envolve menções + auto-linkify URLs soltas
@@ -19536,10 +19548,13 @@ function renderDetail() {
         <span class="chat-comment-author">${esc(u?.name || '—')}</span>
         ${_replyToTag(c)}
         <span class="chat-comment-time" title="${esc(fmtDateTime(c.createdAt))}">· ${esc(fmtRelativeTime(c.createdAt))}${c.editedAt ? ' · editado' : ''}</span>
+        ${pinTag}
         <div class="chat-comment-actions">
-          ${(canEdit || canDel) ? `<div class="chat-comment-menu-wrap">
+          ${(canEdit || canDel || canPin || canUnpin) ? `<div class="chat-comment-menu-wrap">
             <button class="chat-comment-act" title="Mais" onclick="toggleCommentMenu('${c.id}', event)"><i data-lucide="more-horizontal" class="ic-xs"></i></button>
             <div class="chat-comment-menu" id="comment-menu-${c.id}">
+              ${canPin ? `<button class="chat-comment-menu-item" onclick="closeCommentMenus(); togglePinComment('${c.id}', true)"><i data-lucide="pin" class="ic-menu"></i> Fixar</button>` : ''}
+              ${canUnpin ? `<button class="chat-comment-menu-item" onclick="closeCommentMenus(); togglePinComment('${c.id}', false)"><i data-lucide="pin-off" class="ic-menu"></i> Desafixar</button>` : ''}
               ${canEdit ? `<button class="chat-comment-menu-item" onclick="closeCommentMenus(); startEditComment('${c.id}')"><i data-lucide="pencil" class="ic-menu"></i> Editar</button>` : ''}
               ${canDel ? `<button class="chat-comment-menu-item danger" onclick="closeCommentMenus(); confirmDeleteComment('${c.id}')"><i data-lucide="trash-2" class="ic-menu"></i> Excluir</button>` : ''}
             </div>
@@ -19701,7 +19716,7 @@ function renderDetail() {
     const rail = replies.length && !replying && !collapsed
       ? `<button type="button" class="chat-thread-rail" onclick="toggleCommentThread('${root.id}')" title="Recolher respostas" aria-label="Recolher respostas"></button>`
       : '';
-    return `<div class="chat-thread${open ? ' has-replies' : ''}${collapsed ? ' is-folded' : ''}${replying ? ' is-replying' : ''}" id="thread-${root.id}">
+    return `<div class="chat-thread${_isPinned(root) ? ' is-pinned' : ''}${open ? ' has-replies' : ''}${collapsed ? ' is-folded' : ''}${replying ? ' is-replying' : ''}" id="thread-${root.id}">
       ${rail}
       ${_renderComment(root)}
       ${open ? `<div class="chat-thread-replies">
@@ -21870,6 +21885,8 @@ function describeHistory(h, d) {
     case 'comment_added':      return `${dt.reply ? 'respondeu um comentário' : 'comentou'}${dt.preview ? ': <em>"' + esc(dt.preview) + (dt.preview.length >= 80 ? '…' : '') + '"</em>' : ''}`;
     case 'comment_edited':     return `editou um comentário`;
     case 'comment_removed':    return `removeu um comentário`;
+    case 'comment_pinned':     return `fixou um comentário`;
+    case 'comment_unpinned':   return `desafixou um comentário`;
     case 'time_added':         return `apontou <strong>${esc(fmtHours(dt.hours))}</strong> de trabalho${dt.stageId ? ' em <strong>' + esc(stageLabel(dt.stageId)) + '</strong>' : ''}${dt.form ? ' com o formulário <strong>' + esc(dt.form) + '</strong>' : ''}`;
     case 'time_edited':        return `editou apontamento (agora <strong>${esc(fmtHours(dt.hours))}</strong>)`;
     case 'time_removed':       return `removeu um apontamento de <strong>${esc(fmtHours(dt.hours))}</strong>`;
@@ -22132,6 +22149,15 @@ async function confirmDeleteCurrentDemand() {
     if (currentPage === 'demand-detail') { navPush('/home'); applyRoute(); }
     toastWithUndo('Demanda excluída.', () => api('/demands/' + delId + '/undelete', 'POST'));
     await refreshData();
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function togglePinComment(cid, pinned) {
+  try {
+    const upd = await api('/demands/' + detailId + '/comment/' + cid + '/pin', 'POST', { pinned });
+    patchDemand(upd);
+    renderDetail();
+    toast(pinned ? 'Comentário fixado no topo.' : 'Comentário desafixado.');
+    if (pinned) requestAnimationFrame(() => document.getElementById('thread-' + cid)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
   } catch (e) { toast(e.message, 'error'); }
 }
 async function confirmDeleteComment(cid) {
@@ -24125,7 +24151,13 @@ function _applyNewSinceMarks() {
   const d = demandById(detailId);
   if (!s || !d || s.id !== d.id || !s.prev) return;
   const n = _newSinceData(d, s.prev);
-  n.comments.forEach(c => document.getElementById('comment-' + c.id)?.classList.add('is-new'));
+  n.comments.forEach(c => {
+    const el = document.getElementById('comment-' + c.id);
+    if (!el || el.querySelector(':scope > .chat-comment-newbar')) return;
+    // Barra própria na calha à esquerda: não briga com avatar nem com a linha da thread.
+    el.classList.add('is-new');
+    el.insertAdjacentHTML('afterbegin', '<span class="chat-comment-newbar" aria-hidden="true"></span>');
+  });
   n.attachments.forEach(a => document.querySelector(`.att-card[data-id="${CSS.escape(a.id)}"]`)?.classList.add('is-new'));
   if (s.dismissed || (!n.comments.length && !n.attachments.length && !n.stages.length)) return;
   const flow = flowById(d.flowId);
@@ -24155,6 +24187,7 @@ function _clearNewSince() {
   if (_detailPrevSeen) _detailPrevSeen.prev = null;
   document.getElementById('dd-news')?.remove();
   document.querySelectorAll('#page-demand-detail .is-new').forEach(el => el.classList.remove('is-new'));
+  document.querySelectorAll('#page-demand-detail .chat-comment-newbar').forEach(el => el.remove());
 }
 
 /* ── ESPERANDO SUA RESPOSTA (Início) ──
