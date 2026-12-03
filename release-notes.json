@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-03-fixar-comentario",
+    "date": "2026-12-03",
+    "title": "Fixar comentário",
+    "highlights": [
+      "No menu ... de um comentário, use Fixar para deixar a conversa no topo da lista, acima das outras.",
+      "Qualquer pessoa pode fixar. Para desafixar, só quem fixou ou um moderador.",
+      "O comentário fixado ganha o selo Fixado; passe o mouse para ver quem fixou e quando."
+    ]
+  },
+  {
     "id": "2026-12-02-pausa-visivel-e-busca",
     "date": "2026-12-02",
     "title": "Demandas pausadas à vista e busca nos seletores",

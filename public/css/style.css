@@ -4961,7 +4961,10 @@ select.wizard-cust-resp:focus { padding-right: 28px; background-position: right 
 .dd-news > svg { color: var(--accent-text); flex-shrink: 0; }
 .dd-news-text { flex: 1; min-width: 0; }
 .dd-news .dd-news-close { opacity: 1; }
-.chat-comment.is-new { box-shadow: inset 3px 0 0 var(--accent); padding-left: 12px; }
+/* Comentário novo: barra na calha à esquerda da conversa (fora do avatar e da linha da thread). */
+.chat-comment.is-new { position: relative; }
+.chat-comment-newbar { position: absolute; left: -14px; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.chat-thread-replies .chat-comment-newbar { left: -24px; }
 .att-card.is-new { position: relative; outline: 2px solid var(--accent); outline-offset: -1px; }
 .att-card.is-new::after {
   content: 'Novo'; position: absolute; top: 6px; left: 6px; z-index: 2;
@@ -7404,6 +7407,12 @@ body.is-fullpage #page-notfound.active {
    translúcida deixaria esses pontos mais escuros. */
 .chat-thread { --thread-line: color-mix(in oklab, var(--text-muted) 38%, var(--bg)); position: relative; margin-top: 30px; }
 .chat-thread:first-child { margin-top: 0; }
+/* Comentário fixado: fundo suave sem mudar o layout (sombra faz o "padding"
+   pra não deslocar as linhas da thread) + selo "Fixado" no cabeçalho. */
+.chat-thread.is-pinned { --pin-bg: color-mix(in oklab, var(--accent) 7%, transparent); background: var(--pin-bg); box-shadow: 0 0 0 8px var(--pin-bg); border-radius: 2px; }
+.chat-thread.is-pinned + .chat-thread:not(.is-pinned) { margin-top: 38px; }
+.chat-comment-pinned { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; font-size: 10.5px; font-weight: 600; color: var(--accent); padding: 1px 6px; border-radius: 999px; background: color-mix(in oklab, var(--accent) 14%, transparent); white-space: nowrap; }
+.chat-comment-pinned svg { width: 11px; height: 11px; }
 .chat-thread .chat-comment { padding: 4px 0 2px; border-top: 0; }
 .chat-thread .chat-comment-head { gap: 8px; }
 .chat-thread .chat-comment-author { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

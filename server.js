@@ -11927,6 +11927,34 @@ app.delete('/api/demands/:id/comment/:cid', requireAuth, (req, res) => {
   res.json(d);
 });
 
+/* ── COMENTÁRIO FIXADO ── */
+// Qualquer pessoa fixa um comentário (raiz de thread) no topo. Desafixar só
+// quem fixou, ou moderador/admin.
+app.post('/api/demands/:id/comment/:cid/pin', requireAuth, (req, res) => {
+  const d = getDemand(req, res); if (!d) return;
+  const c = (d.comments || []).find(x => x.id === req.params.cid);
+  if (!c) return res.status(404).json({ error: 'Comentário não encontrado' });
+  if (c.deleted) return res.status(400).json({ error: 'Este comentário foi removido' });
+  if (c.parentId) return res.status(400).json({ error: 'Só dá pra fixar o comentário principal da conversa' });
+  const pin = !!(req.body && req.body.pinned);
+  if (pin) {
+    if (c.pinnedAt) return res.json(d);
+    c.pinnedAt = nowISO();
+    c.pinnedBy = req.user.id;
+    addHistory(d, req.user.id, 'comment_pinned', { commentId: c.id });
+  } else {
+    if (!c.pinnedAt) return res.json(d);
+    if (c.pinnedBy !== req.user.id && !req.user.isAdmin && !req.user.isModerator) {
+      return res.status(403).json({ error: 'Só quem fixou ou um moderador pode desafixar' });
+    }
+    delete c.pinnedAt; delete c.pinnedBy;
+    addHistory(d, req.user.id, 'comment_unpinned', { commentId: c.id });
+  }
+  saveEntity('demands', d);
+  emitDemand(req, d);
+  res.json(d);
+});
+
 /* ── REAÇÕES EM COMENTÁRIOS ── */
 // Qualquer emoji (um só — com modificador de tom, ZWJ ou bandeira). Nada de texto.
 const REACTION_EMOJI_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator})[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f\u20e3]*$/u;
