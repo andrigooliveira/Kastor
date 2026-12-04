@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Desenho dos slides — o mesmo código serve pro editor, miniaturas, modo
    apresentação, link público (DOM) e PDF (canvas).
    O quadro tem o tamanho da apresentação (padrão 1920×1080, em px); quem

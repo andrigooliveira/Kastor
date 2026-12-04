@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Formulário público da lista de espera (/acesso). Grava em
    POST /api/access-requests; o reWork Console revisa os pedidos. */
 (function () {

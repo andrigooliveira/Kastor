@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* reWork Service Worker — PWA "de verdade" com cache-first nos estáticos.
    Objetivo: abertura quase instantânea nas visitas seguintes + shell offline,
    sem nunca servir dado velho de API.
@@ -19,7 +22,8 @@
    limpa os caches de versões antigas pra não acumular lixo. */
 
 const SW_VERSION   = '2026-10-01c';
-const STATIC_CACHE = `rework-static-${SW_VERSION}`;
+const _SW_NS      = '1a6d3e8c0e746397'; // escopo do cache desta instalação
+const STATIC_CACHE = `rework-static-${SW_VERSION}-${_SW_NS}`;
 
 /* App shell mínimo pré-cacheado no install. Só recursos com URL estável (sem
    ?v=). css/js versionados são cacheados em runtime na 1ª visita — hardcodá-los

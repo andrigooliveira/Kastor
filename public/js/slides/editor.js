@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Editor de apresentações (/hub/presentations/<slug>).
 
    Estado em Yjs, sincronizado por /rt/decks/<id> (docs-rt.js):

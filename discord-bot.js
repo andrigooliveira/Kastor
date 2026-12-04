@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* ═══════════════════════════════════════════════════════════════════════
    discord-bot.js — helper HTTP pra Discord Bot API v10
    Modo dormente: se DISCORD_BOT_TOKEN não estiver setado, isEnabled()

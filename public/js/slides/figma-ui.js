@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Janela "Importar do Figma" — conectar a conta (token pessoal), colar o
    link, escolher os quadros e o modo, e importar como apresentação nova ou
    como slides no fim da apresentação aberta. */

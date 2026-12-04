@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Briefing de criativo — esquema compartilhado (navegador e servidor).
  *
  * Um briefing é uma campanha com uma lista de peças; cada peça tem uma lista

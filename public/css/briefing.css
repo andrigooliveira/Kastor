@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Briefing de criativo (/hub/briefing/<id>) — tokens e .btn/.form-control vêm do style.css. */
 html, body.bf-body { margin: 0; height: 100%; background: var(--chrome-bg); color: var(--text); font-family: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif; }
 [hidden] { display: none !important; }

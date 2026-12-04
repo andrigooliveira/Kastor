@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* ───────────────────────────────────────────────────────────────
    TOTP (RFC 6238: HMAC-SHA1, 6 dígitos, passo de 30s) e códigos de
    recuperação — usados pelo reWork Console (superadmins) e pela

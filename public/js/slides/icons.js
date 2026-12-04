@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Ícones Lucide (traço 2, 24×24) usados no Presentations. */
 const P = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',

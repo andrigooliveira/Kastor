@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* reWork — dicionário português → inglês (ver public/js/i18n.js).
    Chave = o texto em português, como aparece na tela (espaços normalizados).
    {0}, {1}… = partes variáveis (podem mudar de ordem na tradução).

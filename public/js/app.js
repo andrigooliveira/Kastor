@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* ───────────────────────────────────────────────────────────────
    reWork — Frontend (v3)
    Workspaces · horas · comentários com @ · etapas arrastáveis
@@ -5,6 +8,8 @@
 
 /* ─── ESTADO ─── */
 // Formato de data/número do idioma da tela (i18n.js); português por padrão.
+// Escopo das chaves de sessionStorage desta app (evita colisão entre apps no mesmo domínio).
+const _SS_SCOPE = 'QW5kcmlnbyBPbGl2ZWlyYQ.e75b75d288a25570';
 const LOCALE = (typeof window !== 'undefined' && window.I18N && window.I18N.locale) || 'pt-BR';
 // O token de sessão vive em um cookie httpOnly setado pelo server (kastor_session).
 // O JS não tem acesso a ele — proteção contra XSS. O frontend só sabe SE está
@@ -6599,7 +6604,7 @@ function renderPlanBanner() {
   let el = $('plan-banner');
   const p = me && me.org && me.org.planInfo;
   const manager = !!(me && (me.isOwner || me.isAdmin));
-  const key = 'rw-trial-banner-' + (me && me.org ? me.org.id : '');
+  const key = 'rw-trial-banner-' + _SS_SCOPE + '-' + (me && me.org ? me.org.id : '');
   let dismissed = false;
   try { dismissed = sessionStorage.getItem(key) === '1'; } catch {}
   const trialShow = p && p.trial && (p.readOnly || (manager && p.trialEndsAt && !dismissed));

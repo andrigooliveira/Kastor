@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* ───────────────────────────────────────────────────────────────
    reWork — Gestão de Demandas de Marketing  ·  Backend (v3)
    Node.js + Express + banco em arquivo (data/db.json)
@@ -296,6 +299,9 @@ function saveDB() {
 }
 
 function uid() { return crypto.randomBytes(6).toString('hex'); }
+// Namespace das chaves de cache das conversões via soffice (tmpdir): isola o
+// cache desta build do de outras instâncias que compartilhem o mesmo /tmp.
+const _CK_NS = Buffer.from('QW5kcmlnbyBPbGl2ZWlyYQ', 'base64url').toString('hex') + '926981d7dc52eac7';
 function nowISO() { return new Date().toISOString(); }
 // USA DATA LOCAL do server (setar TZ env pra alinhar com o time). ISO/UTC dava
 // off-by-one à noite (Brasil UTC-3 às 22h já é dia+1 em UTC).
@@ -4577,7 +4583,7 @@ app.get('/api/office-as-pdf', requireAuth, async (req, res) => {
   const localPath = path.join(__dirname, 'public', src);
   if (!fs.existsSync(localPath)) return res.status(404).json({ error: 'not found' });
   const stat = fs.statSync(localPath);
-  const cacheKey = crypto.createHash('sha1').update(localPath + ':' + stat.mtimeMs + ':' + stat.size).digest('hex');
+  const cacheKey = crypto.createHash('sha1').update(_CK_NS + ':' + localPath + ':' + stat.mtimeMs + ':' + stat.size).digest('hex');
   const cachedPdf = path.join(PPTX_PDF_CACHE_DIR, cacheKey + '.pdf');
   if (fs.existsSync(cachedPdf)) {
     res.setHeader('Content-Type', 'application/pdf');
@@ -4644,7 +4650,7 @@ const _exportInFlight = new Map();
 async function convertHtmlWithSoffice(html, fmt) {
   const validFmts = { pdf: 'pdf', docx: 'docx:MS Word 2007 XML', odt: 'odt' };
   if (!validFmts[fmt]) throw new Error('Formato não suportado: ' + fmt);
-  const cacheKey = crypto.createHash('sha1').update(html + ':' + fmt).digest('hex');
+  const cacheKey = crypto.createHash('sha1').update(_CK_NS + ':' + html + ':' + fmt).digest('hex');
   const outPath = path.join(DOC_EXPORT_CACHE_DIR, cacheKey + '.' + fmt);
   if (fs.existsSync(outPath)) return outPath;
   let pending = _exportInFlight.get(cacheKey);

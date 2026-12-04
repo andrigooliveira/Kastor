@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Word (.docx) do briefing de criativo, montado direto com a biblioteca docx
    (sem LibreOffice). Desenha o mesmo modelo da prévia (BriefingSchema.docModel)
    no layout do Word do Agente de Criação: A4, margens de 2 cm, Arial 10 pt,

@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Página do briefing de criativo (/hub/briefing/<id>).
  * Estado em memória + salvamento automático (PUT com baseVersion).
  * Render por strings; cada input/botão aponta pra uma função guardada em

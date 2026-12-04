@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* ─── MODELOS DE E-MAIL ───
    Todo o visual dos e-mails mora aqui: funções puras (dado → { subject, html,
    text }), sem acesso a banco nem envio. O server.js monta os dados e chama.

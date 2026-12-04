@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Modo apresentação (tela cheia) e exportação em PDF. */
 import { paintSlide, drawSlide, themeOf, sizeOf, customFamily } from './render.js';
 import { icon } from './icons.js';

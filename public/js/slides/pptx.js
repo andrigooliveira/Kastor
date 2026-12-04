@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Exportação em PowerPoint (.pptx) do reWork Presentations.
    Bundle à parte (vendor/slides-pptx.bundle.js), carregado só quando alguém
    pede o arquivo. Texto, formas e linhas saem editáveis; imagens embutidas;

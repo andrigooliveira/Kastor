@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* ═════════════════════════════════════════════════════════════════
    Kastor Docs — entrypoint do bundle do editor
    ─────────────────────────────────────────────
@@ -701,7 +704,9 @@ const KdToc = Node.create({
    Guarda o termo no storage da extensão e pinta os resultados com
    decorações (não mexe no documento). Busca dentro de cada bloco de texto,
    ignorando maiúsculas; o índice do resultado atual fica em storage.index. */
-const kdSearchKey = new PluginKey('kdSearch');
+// Namespace das PluginKeys: evita colisão com outros editores ProseMirror na página.
+const _KD_NS = '9fe368909af5575c';
+const kdSearchKey = new PluginKey(`kdSearch:${_KD_NS}`);
 function _kdFindAll(doc, term, caseSensitive) {
   const out = [];
   if (!term) return out;
@@ -1049,7 +1054,7 @@ const KdMention = Mention.configure({
 });
 
 /* ── # referência: demandas, clientes e projetos da plataforma ─────── */
-const kdRefPluginKey = new PluginKey('kdRefSuggest');
+const kdRefPluginKey = new PluginKey(`kdRefSuggest:${_KD_NS}`);
 const KdRefSuggest = Extension.create({
   name: 'kdRefSuggest',
   addProseMirrorPlugins() {
@@ -1281,7 +1286,7 @@ const KdBlockIndent = Extension.create({
    então o texto nunca aparece na margem pra depois "pular". É incremental:
    recomeça uma folha antes da mudança e para quando a paginação volta a
    bater com a anterior. */
-const kdPagesKey = new PluginKey('kdPages');
+const kdPagesKey = new PluginKey(`kdPages:${_KD_NS}`);
 const KD_TEXT_UNITS = new Set(['paragraph', 'heading']);
 const KD_LIST_NODES = new Set(['bulletList', 'orderedList', 'taskList']);
 const KD_ITEM_NODES = new Set(['listItem', 'taskItem']);

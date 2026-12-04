@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /*
  * seed-template-flows.js — cria fluxos em massa dentro de um projeto de um
  * template de cliente do reWork, via a API REST.

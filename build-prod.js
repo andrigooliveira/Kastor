@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* ─────────────────────────────────────────────────────────────
    Build de produção — minifica app.js e style.css IN-PLACE.
    Roda dentro do container Docker antes do CMD (ver Dockerfile).
@@ -17,6 +20,9 @@
    habilitar, mover pra public/js/*.map manualmente ou copiar aqui.
    ───────────────────────────────────────────────────────────── */
 const esbuild = require('esbuild');
+// Aviso de autoria injetado no topo de todo artefato gerado (legalComments: 'none'
+// remove os comentários do fonte, então o banner é o que sobrevive no minificado).
+const COPYRIGHT_BANNER = '/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados. Software proprietário — ver LICENSE. */';
 const fs = require('fs');
 const path = require('path');
 
@@ -35,7 +41,7 @@ async function buildOne({ src, loader }) {
     minify: true,
     write: false,        // pegamos o buffer e escrevemos manualmente
     loader: { '.js': loader === 'js' ? 'js' : 'css', '.css': 'css' },
-    legalComments: 'none',
+    legalComments: 'none', banner: { js: COPYRIGHT_BANNER, css: COPYRIGHT_BANNER },
     target: loader === 'js' ? ['es2020'] : undefined,
     logLevel: 'warning',
   });

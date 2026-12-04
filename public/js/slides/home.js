@@ -1,3 +1,6 @@
+/*! reWork (Kastor) — Copyright (c) 2026 Andrigo Oliveira. Todos os direitos reservados.
+    Software proprietário: uso, cópia, modificação ou distribuição sem autorização
+    expressa e por escrito do autor são proibidos. Ver LICENSE. */
 /* Tela inicial do Presentations (/hub/presentations): lista, filtros,
    favoritos, lixeira e criação a partir de modelo. */
 import { $, api, esc, toast, fmtDate, fmtFull, openModal, openMenu, confirmModal, readPref, savePref } from './util.js';
