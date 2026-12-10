@@ -12331,12 +12331,11 @@ function renderDashActivityFeed(mineActive) {
   el.innerHTML = html + more;
 }
 function _dashActivityRowHtml({ d, h }) {
-  const u = userById(h.userId);
-  const desc = _historyText(d, h);
+  const { u, html } = historyLineHTML(h, d, 'Alguém');
   return `<div class="dash-activity-row" onclick="closeModal('dash-more-modal'); showDetail('${esc(d.id)}')">
     ${avatarHTML(u, 'avatar avatar-xs')}
     <div class="dash-activity-body">
-      <div class="dash-activity-desc"><strong>${esc(u?.name || 'Alguém')}</strong> ${desc}</div>
+      <div class="dash-activity-desc">${html}</div>
       <div class="dash-activity-meta"><em>${esc(d.name)}</em> · ${relTimeHTML(h.at, _fmtRelTime(h.at))}</div>
     </div>
   </div>`;
@@ -21920,6 +21919,14 @@ function describeHistory(h, d) {
     case 'resumed':            return `<strong>retomou</strong> a demanda${dt.byStage ? ' ao mudar de etapa' : ''}${dt.days ? ` · prazos adiados em ${dt.days} ${dt.days === 1 ? 'dia' : 'dias'}` : ''}`;
     case 'flow_changed':       return `alterou o fluxo da demanda`;
     case 'stage_changed':      return `avançou da etapa <strong>${esc(stageLabel(dt.fromId))}</strong> para <strong>${esc(stageLabel(dt.toId))}</strong>`;
+    case 'stage_overdue': {
+      // Evento do sistema: o "quem" é o executor da etapa na hora do atraso.
+      const label = dt.stageLabel || stageLabel(dt.stageId);
+      const prazo = dt.dueDate ? ` · prazo era <strong>${esc(fmtDate(dt.dueDate))}</strong>` : '';
+      return userById(dt.executorId)
+        ? `atrasou a etapa <strong>${esc(label)}</strong>${prazo}`
+        : `etapa <strong>${esc(label)}</strong> atrasou sem executor definido${prazo}`;
+    }
     case 'attachment_added':   return `anexou ${dt.kind === 'link' ? 'um link' : 'um arquivo'}: <strong>${esc(dt.name || '')}</strong>`;
     case 'attachment_removed': return `removeu o anexo <strong>${esc(dt.name || '')}</strong>`;
     case 'comment_added':      return `${dt.reply ? 'respondeu um comentário' : 'comentou'}${dt.preview ? ': <em>"' + esc(dt.preview) + (dt.preview.length >= 80 ? '…' : '') + '"</em>' : ''}`;
@@ -21983,6 +21990,17 @@ function describeHistory(h, d) {
     default:                   return esc(h.action);
   }
 }
+/* Linha do histórico com o autor na frente. Atraso de etapa é gravado pelo
+   sistema: quem aparece é o executor da etapa (ou nenhum, se não havia). */
+function historyLineHTML(h, d, fallbackName) {
+  const isOverdue = h.action === 'stage_overdue';
+  const u = isOverdue ? userById(h.details?.executorId) : userById(h.userId);
+  let text;
+  try { text = describeHistory(h, d); } catch { text = esc(h.action || ''); }
+  if (u) return { u, html: `<strong>${esc(u.name)}</strong> ${text}` };
+  if (isOverdue) return { u, html: text.charAt(0).toUpperCase() + text.slice(1) };
+  return { u, html: `<strong>${esc(fallbackName)}</strong> ${text}` };
+}
 function renderDetailHistory(d) { _renderActivityTab(d); }
 /* Renderiza o histórico DENTRO do painel da tab Atividade (sem trocar toda a
    página). Mesmo layout que a antiga sub-view "histórico". */
@@ -22030,11 +22048,11 @@ function _renderActivityTab(d) {
   const history = (d.history || []).slice().reverse();
   body.innerHTML = history.length
     ? `<div class="history-list">${history.map(h => {
-        const u = userById(h.userId);
-        return `<div class="history-item">
+        const { u, html } = historyLineHTML(h, d, 'Usuário');
+        return `<div class="history-item${h.action === 'stage_overdue' ? ' history-item--overdue' : ''}">
           ${avatarHTML(u)}
           <div class="history-body">
-            <div class="history-text"><strong>${esc(u?.name || 'Usuário')}</strong> ${describeHistory(h, d)}</div>
+            <div class="history-text">${html}</div>
             <div class="history-time">${esc(fmtDateTime(h.at))}</div>
           </div>
         </div>`;

@@ -1,5 +1,17 @@
 [
   {
+    "id": "2026-12-10-atraso-de-etapa-no-historico",
+    "date": "2026-12-10",
+    "title": "Atrasos de etapa no histórico",
+    "highlights": [
+      "Quando o prazo de uma etapa passa e a demanda continua nela, o histórico da demanda registra o atraso sozinho.",
+      "O registro diz qual etapa atrasou, quem era o executor e qual era o prazo.",
+      "A data do registro é o dia seguinte ao prazo, o momento em que a etapa de fato ficou atrasada.",
+      "Se o prazo for alterado e vencer de novo, entra um novo registro. Demandas pausadas não contam atraso.",
+      "No menu Atividade, o atraso aparece com a data em vermelho para se destacar."
+    ]
+  },
+  {
     "id": "2026-12-10-resetar-etapas-pela-criacao",
     "date": "2026-12-10",
     "title": "Resetar etapas recalcula a etapa atual",

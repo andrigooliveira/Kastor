@@ -14596,6 +14596,62 @@ function runRecurrenceJob() {
     console.log(`  [recorrência] ${count} demanda(s) gerada(s) automaticamente`);
   }
 }
+/* ── ATRASO DE ETAPA NO HISTÓRICO ──
+   Quando o prazo da etapa atual (stageDueDate, com o prazo final de reserva)
+   passa sem a demanda sair dela, grava 'stage_overdue' no histórico: qual etapa,
+   quem era o executor e o prazo. O horário do evento é o início do dia seguinte
+   ao prazo (quando ela de fato ficou atrasada), inserido na ordem cronológica.
+   d.overdueMarks = { stageId: prazo } evita repetir; se o prazo mudar e vencer
+   de novo, gera outro registro. Pausadas ficam de fora (prazo congelado). */
+function _stageLabelOf(d, stageId) {
+  if (d.stageLabels && d.stageLabels[stageId]) return d.stageLabels[stageId];
+  const flow = db.flows.find(f => f.id === d.flowId);
+  const s = (flow?.stages || []).find(x => x.id === stageId)
+    || (Array.isArray(d.stageAdditions) ? d.stageAdditions : []).find(x => x.id === stageId);
+  return s ? s.label : null;
+}
+function markStageOverdue(d, todayYmd) {
+  if (!d || !notDeleted(d) || d.completedAt || d.pausedAt || !d.status) return false;
+  const due = String(d.stageDueDate || d.deadline || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || due >= todayYmd) return false;
+  // Entrou na etapa depois do prazo (ex.: voltou pra ela com data velha): conta
+  // a partir da entrada, não de antes dela.
+  const lateAt = new Date(due + 'T00:00:00');
+  lateAt.setDate(lateAt.getDate() + 1);
+  const enteredMs = d.stageEnteredAt ? Date.parse(d.stageEnteredAt) : 0;
+  const atMs = Math.max(lateAt.getTime(), enteredMs || 0);
+  if (atMs > Date.now()) return false;
+  const marks = (d.overdueMarks && typeof d.overdueMarks === 'object') ? d.overdueMarks : {};
+  if (marks[d.status] === due) return false;
+  const resp = d.stageResponsibles && typeof d.stageResponsibles === 'object' ? d.stageResponsibles : {};
+  const executorId = Object.prototype.hasOwnProperty.call(resp, d.status) ? (resp[d.status] || null) : (d.ownerId || null);
+  const entry = {
+    id: uid(), userId: 'system', action: 'stage_overdue',
+    details: { stageId: d.status, stageLabel: _stageLabelOf(d, d.status), dueDate: due, executorId },
+    at: new Date(atMs).toISOString(),
+  };
+  if (!Array.isArray(d.history)) d.history = [];
+  let i = d.history.length;
+  while (i > 0 && Date.parse(d.history[i - 1].at) > atMs) i--;
+  d.history.splice(i, 0, entry);
+  if (d.history.length > HISTORY_MAX_PER_DEMAND) d.history.splice(0, d.history.length - HISTORY_MAX_PER_DEMAND);
+  d.overdueMarks = { ...marks, [d.status]: due };
+  return true;
+}
+function runStageOverdueJob() {
+  const ymd = today();
+  let count = 0;
+  for (const d of db.demands) {
+    if (!tenancy.orgActive(tenancy.orgOf('demands', d))) continue;
+    if (markStageOverdue(d, ymd)) { saveEntity('demands', d); count++; }
+  }
+  if (count > 0) console.log(`  [atraso] ${count} etapa(s) atrasada(s) registrada(s) no histórico`);
+}
+const _overdueBoot = setTimeout(runStageOverdueJob, 8000);
+const _overdueInterval = setInterval(runStageOverdueJob, 15 * 60 * 1000);
+if (_overdueBoot.unref) _overdueBoot.unref();
+if (_overdueInterval.unref) _overdueInterval.unref();
+
 // Roda imediatamente ao subir + a cada hora. .unref() libera o event loop
 // (process não fica preso por causa do interval — útil pra testes/scripts).
 const _recBoot = setTimeout(runRecurrenceJob, 5000);

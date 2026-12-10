@@ -8907,6 +8907,8 @@ i[data-lucide]:not([class*=ic-]) { width: 16px; height: 16px; stroke-width: 2; }
 .history-text strong { font-weight: 600; }
 .history-text em { color: var(--text-dim); font-style: italic; }
 .history-time { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+/* Atraso de etapa (registrado pelo sistema): data em vermelho pra se destacar. */
+.history-item--overdue .history-time { color: var(--danger); }
 
 /* ── Row actions com fade no hover ── */
 .row-actions {
