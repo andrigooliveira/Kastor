@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-10-resetar-etapas-pela-criacao",
+    "date": "2026-12-10",
+    "title": "Resetar etapas recalcula a etapa atual",
+    "highlights": [
+      "Na aba Etapas da demanda, o Resetar ao padrão do fluxo agora recalcula todas as datas a partir do dia em que a demanda foi criada, inclusive a da etapa atual.",
+      "Antes, a etapa atual ficava presa ao Prazo da etapa já salvo, e as etapas seguintes eram contadas a partir dele.",
+      "Ao Salvar depois do reset, o Prazo da etapa da demanda passa a ser a nova data calculada.",
+      "Se você mudar o Prazo da etapa à mão depois do reset, vale a data que você escolheu."
+    ]
+  },
+  {
     "id": "2026-12-03-fixar-comentario",
     "date": "2026-12-03",
     "title": "Fixar comentário",

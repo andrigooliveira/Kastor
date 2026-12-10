@@ -20429,6 +20429,10 @@ function resetStagesToFlowDefault() {
     removedAdditionIds: savedAdditionIds,
     done: preservedDone,
     donePrevIndex: preservedDonePrev,
+    // A etapa atual também volta ao cronograma calculado a partir da criação
+    // da demanda (em vez de ficar presa ao prazo da etapa salvo). Ao Salvar,
+    // o prazo da etapa atual (stageDueDate) é regravado com a data calculada.
+    resetCurrentDue: true,
   };
   renderDetailStages(d);
   refreshStagesEditButtons(d);
@@ -20651,9 +20655,37 @@ function _computeStageAnchorDate(d, stageId, overrideDays) {
   }
   return _addDays(lastEnd, Number(overrideDays) || 0);
 }
+/* Data de fim da etapa ATUAL segundo o cronograma do draft — mesma cascata
+   do renderDetailStages (criação da demanda + dias úteis, âncoras vencem).
+   Usado depois de "Resetar ao padrão do fluxo" pra regravar o stageDueDate. */
+function _draftCurrentStageEnd(d) {
+  const draft = stagesEditDraft;
+  if (!draft || !d?.status) return null;
+  const flow = flowById(d.flowId);
+  const poolById = new Map();
+  (flow?.stages || []).forEach(s => poolById.set(s.id, s));
+  (Array.isArray(d.stageAdditions) ? d.stageAdditions : []).forEach(s => poolById.set(s.id, s));
+  (draft.newAdditions || []).forEach(s => { if (!poolById.has(s.id)) poolById.set(s.id, s); });
+  const removed = draft.removedAdditionIds instanceof Set ? draft.removedAdditionIds : new Set();
+  const flowSlaById = new Map((flow?.stages || []).map(s => [s.id, s.deadlineDays ?? null]));
+  let lastEnd = (d.createdAt || '').slice(0, 10) || todayStr();
+  for (const id of draft.order) {
+    if (removed.has(id)) continue;
+    const s = poolById.get(id); if (!s) continue;
+    if (draft.skipped.has(id)) continue;
+    const days = (draft.sla && Object.prototype.hasOwnProperty.call(draft.sla, id)) ? Number(draft.sla[id] ?? 0)
+      : flowSlaById.has(id) ? Number(flowSlaById.get(id) ?? 0) : Number(s.deadlineDays ?? 0);
+    const anchor = (draft.dates && draft.dates[id]) || (id === d.status && !draft.resetCurrentDue ? d.stageDueDate : null);
+    lastEnd = anchor || _addBusinessDays(lastEnd, days);
+    if (id === d.status) return lastEnd;
+  }
+  return null;
+}
 async function saveStagesDraft() {
   if (!stagesEditDraft) return;
   const d = demandById(detailId); if (!d) return;
+  // Calcula ANTES de salvar (o draft é descartado depois).
+  const resetDue = stagesEditDraft.resetCurrentDue ? _draftCurrentStageEnd(d) : null;
   // Monta stageOverrides com deadlineDays (diferente do padrão), deadlineDate
   // (âncora) OU done (override de conclusão). Payload inflado é evitado — server valida.
   const flow = flowById(d.flowId);
@@ -20733,6 +20765,10 @@ async function saveStagesDraft() {
       stageAdditions,
     });
     patchDemand(upd);
+    // Reset ao padrão: o prazo da etapa atual acompanha o cronograma recalculado.
+    if (resetDue && resetDue !== (upd.stageDueDate || null)) {
+      patchDemand(await api('/demands/' + d.id, 'PUT', { stageDueDate: resetDue }));
+    }
     stagesEditDraft = null;
     detailView = 'main';
     toast('Etapas desta demanda atualizadas!');
@@ -20746,6 +20782,8 @@ function isStagesDraftDirty(d) {
   if (Array.isArray(stagesEditDraft.newAdditions) && stagesEditDraft.newAdditions.length) return true;
   if (stagesEditDraft.removedAdditionIds instanceof Set && stagesEditDraft.removedAdditionIds.size) return true;
   if (stagesEditDraft.done && Object.keys(stagesEditDraft.done).length) return true;
+  // Reset ao padrão recalculou a etapa atual pra outra data que não o prazo salvo.
+  if (stagesEditDraft.resetCurrentDue && _draftCurrentStageEnd(d) !== (d.stageDueDate || null)) return true;
   // skippedStages
   const origSkip = new Set(d.skippedStages || []);
   if (origSkip.size !== stagesEditDraft.skipped.size) return true;
@@ -20941,7 +20979,7 @@ function setStageDateDraft(stageId, isoDate) {
     const st = rowsList[k];
     if (stagesEditDraft.skipped?.has(st.id)) continue;
     lastActivePrevIdx = k;
-    const anchor = stagesEditDraft.dates?.[st.id] || (st.id === d.status ? d.stageDueDate : null);
+    const anchor = stagesEditDraft.dates?.[st.id] || (st.id === d.status && !stagesEditDraft.resetCurrentDue ? d.stageDueDate : null);
     if (anchor) { prevEnd = anchor; continue; }
     const days = (stagesEditDraft.sla && Object.prototype.hasOwnProperty.call(stagesEditDraft.sla, st.id))
       ? Number(stagesEditDraft.sla[st.id] ?? 0)
@@ -21110,7 +21148,9 @@ function renderDetailStages(d) {
               return;
             }
             // Etapa atual sem âncora própria: o prazo da demanda (footer) é a data dela.
-            const anchor = (draft.dates && draft.dates[s.id]) || (s.id === d.status ? d.stageDueDate : null);
+            // Após "Resetar ao padrão do fluxo" (resetCurrentDue) a etapa atual também
+            // é recalculada a partir da criação, sem ficar presa ao prazo salvo.
+            const anchor = (draft.dates && draft.dates[s.id]) || (s.id === d.status && !draft.resetCurrentDue ? d.stageDueDate : null);
             const end = anchor || _addBusinessDays(lastEnd, effectiveDays[i] ?? 0);
             endDates.push(end);
             lastEnd = end;
@@ -22029,6 +22069,8 @@ async function commitDetailEdits() {
     const upd = await api('/demands/' + d.id, 'PUT', payload);
     patchDemand(upd);
     _rebaseStagesDraftCurrentStage(upd);
+    // Prazo da etapa editado à mão no rodapé vence o recálculo do reset.
+    if ('stageDueDate' in payload && stagesEditDraft) delete stagesEditDraft.resetCurrentDue;
     detailDirty = {};
     toast('Alterações salvas!');
     renderDetail();
