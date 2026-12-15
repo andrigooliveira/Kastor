@@ -10838,6 +10838,17 @@ app.get('/api/trash', requireAuth, modOrAdmin, (req, res) => {
   res.json({ clients, projects, demands, flows, listas, clientTemplates, purgeMs: UNDO_PURGE_MS });
 });
 
+/* Demanda da lixeira completa (comentários, etapas, apontamentos…) pra
+   visualização somente leitura. getDemand() ignora excluídas de propósito. */
+app.get('/api/trash/demands/:id', requireAuth, modOrAdmin, (req, res) => {
+  const d = db.demands.find(x => x.id === req.params.id);
+  if (!d || !d.deletedAt || !canAccessWs(req.user, d.workspaceId)) return res.status(404).json({ error: 'Demanda não encontrada na lixeira' });
+  res.json(Object.assign({}, d, {
+    deletedByName: (db.users.find(u => u.id === d.deletedBy) || {}).name || null,
+    purgeAt: Date.parse(d.deletedAt) + UNDO_PURGE_MS
+  }));
+});
+
 /* Purga permanente de UMA entidade da lixeira. Cascatas:
    - projeto → leva as demandas que caíram junto (mesma janela de ~5s do restore);
    - lista   → as recorrentes vinculadas voltam a ficar "sem lista". */

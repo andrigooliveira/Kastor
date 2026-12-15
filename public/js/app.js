@@ -212,7 +212,7 @@ function flowPath(clientIdOrObj, flowIdOrObj) {
 function demandPath(idOrObj) {
   const d = typeof idOrObj === 'string' ? (typeof demandById === 'function' ? demandById(idOrObj) : null) : idOrObj;
   const id = d?.id || idOrObj;
-  return '/demands/' + slugIdSegment(d?.name, id);
+  return (d?._trash ? '/trash/demands/' : '/demands/') + slugIdSegment(d?.name, id);
 }
 function postPath(idOrObj) {
   const p = typeof idOrObj === 'string' ? (typeof postById === 'function' ? postById(idOrObj) : null) : idOrObj;
@@ -369,6 +369,8 @@ function parseRoute(path) {
   let m;
   if ((m = p.match(/^\/demands\/new$/)))                    return { page: 'list',         modal: 'demand',  op: 'new' };
   if ((m = p.match(/^\/demands\/([^/]+)\/edit$/)))          return { page: 'list',         modal: 'demand',  op: 'edit', id: extractRouteId(m[1]) };
+  // Demanda da lixeira: mesmo detalhe, somente leitura.
+  if ((m = p.match(/^\/trash\/demands\/([^/]+?)(?:\/(checklist|stages))?$/))) return { page: 'demand-detail', id: extractRouteId(m[1]), trash: true, detailTab: m[2] };
   // Detalhe da demanda é uma página dedicada agora (deixou de ser modal).
   if ((m = p.match(/^\/demands\/([^/]+)$/)))                return { page: 'demand-detail', id: extractRouteId(m[1]) };
   if ((m = p.match(/^\/clients\/new$/)))                    return { page: 'clients',      modal: 'client',  op: 'new' };
@@ -429,7 +431,10 @@ function applyRoute() {
     _modalRouteStack.length = 0;
     // 3) Página de detalhe da demanda (era modal) — carrega o conteúdo,
     //    troca workspace se preciso e inicia poll de refresh.
-    if (r.page === 'demand-detail' && r.id) {
+    if (r.page === 'demand-detail' && r.id && r.trash) {
+      if (demandById(r.id)?._trash) showDetail(r.id, { replace: true });
+      else openTrashDemand(r.id, { tab: r.detailTab, fromRoute: true });
+    } else if (r.page === 'demand-detail' && r.id) {
       const d = demandById(r.id);
       if (d && d.workspaceId && d.workspaceId !== activeWs) switchWorkspace(d.workspaceId);
       showDetail(r.id);
@@ -535,7 +540,7 @@ function _applyRouteOptions(r) {
   }
   if (r.page === 'profile' && r.section) setProfileSection(r.section, { keepUrl: true });
   if (r.page === 'integrations' && r.tab) setIntegrationsTab(r.tab);
-  if (r.page === 'demand-detail' && r.id && !r.modalRoute) setDemandDetailTab(r.detailTab || 'comments');
+  if (r.page === 'demand-detail' && r.id && !r.modalRoute && !r.trash) setDemandDetailTab(r.detailTab || 'comments');
   if (r.page === 'org') {
     const sec = r.section ? ORG_SECTION_PATHS[r.section] : null;
     if (sec) setTimeout(() => _orgGoSection('orgp-' + sec), 80);
@@ -11215,6 +11220,7 @@ function goPage(page) {
   setDocTitle(page === 'demand-detail' ? demandById(detailId)?.name || PAGE_TITLES[page] : PAGE_TITLES[page]);
   // Saiu do detalhe pela navegação: oferece apontar o tempo que ficou nele.
   if (prevPage === 'demand-detail' && page !== 'demand-detail' && detailId) maybeSuggestTime(detailId);
+  if (page !== 'demand-detail') _trashDemand = null;
   if (page !== 'demand-detail') { const mn = document.getElementById('topbar-mine-nav'); if (mn) { mn.hidden = true; mn.innerHTML = ''; } }
   // Botão Voltar aparece apenas na página de detalhe da demanda.
   const backBtn = document.getElementById('topbar-back');
@@ -19018,7 +19024,8 @@ function editCurrentDemand() {
    dedicada — permite Ctrl+click pra nova aba, foco melhor, e Voltar do
    browser volta pra origem naturalmente. */
 function showDetail(id, opts) {
-  cmdkTrack('d:' + id);
+  const ro = !!(_trashDemand && _trashDemand.id === id);
+  if (!ro) { _trashDemand = null; cmdkTrack('d:' + id); }
   if (id !== detailId) _closeActivityMenu();
   if (currentPage !== 'demand-detail') _rememberListOrigin(id);
   else if (_listReturn) _listReturn.id = id;
@@ -19044,13 +19051,18 @@ function showDetail(id, opts) {
     (opts?.replace ? navReplace : navPush)(targetPath, { keepSearch: false });
     renderDetail();
   }
+  // Lixeira: só leitura — sem rascunho, poll, presença nem "visto".
+  if (ro) { stopDetailPoll(); return; }
   draftRestoreComment();
   refreshDetailDemand();
   startDetailPoll();
   _markDemandSeen(id);
   _loadMentionSeen(id);
 }
-function demandById(id) { return demands.find(x => x.id === id) || null; }
+// Demanda da lixeira aberta no detalhe (somente leitura). Fora de `demands` pra
+// não aparecer em lista nenhuma; demandById cai nela só pelo id aberto.
+var _trashDemand = null;
+function demandById(id) { return demands.find(x => x.id === id) || (_trashDemand && _trashDemand.id === id ? _trashDemand : null); }
 
 /* ─── REFRESH DO MODAL DE DETALHE EM QUASE-REALTIME ───
    Polling de 15s busca a versão mais nova da demanda aberta. Permite
@@ -19388,6 +19400,21 @@ function renderDetail() {
   const idx = active.findIndex(s => s.id === d.status);
   const owner = userById(d.ownerId);
   const hasCustomization = Array.isArray(d.skippedStages) && d.skippedStages.length > 0;
+  // Demanda aberta da lixeira: tudo à vista, nada editável (o servidor também
+  // recusa mutação em demanda excluída — aqui só some com os controles).
+  const ro = !!d._trash;
+  if (ro) commentReplyTo = null;
+  const trashBanner = ro ? (() => {
+    const left = trashTimeLeft(d.purgeAt);
+    return `<div class="dd-trash-banner" role="status">
+      <span class="dd-trash-banner-ic"><i data-lucide="trash-2" class="ic-sm"></i></span>
+      <div class="dd-trash-banner-txt">
+        <strong>Demanda na lixeira · somente leitura</strong>
+        <small>Excluída ${relTimeHTML(d.deletedAt)}${d.deletedByName ? ` por ${esc(d.deletedByName)}` : ''} · ${esc(left.label)}</small>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost" onclick="restoreOpenTrashDemand()"><i data-lucide="rotate-ccw" class="ic-sm"></i> Restaurar</button>
+    </div>`;
+  })() : '';
 
   // Trilha de etapas (topo do dossiê): etapa atual por extenso, posição e a
   // próxima; embaixo, um segmento por etapa: feitas em tom neutro, a atual na
@@ -19728,7 +19755,7 @@ function renderDetail() {
 
 
   $('detail-content').innerHTML = `
-    <div class="detail-content detail-content-v2" id="detail-split-root">
+    <div class="detail-content detail-content-v2${ro ? ' is-readonly' : ''}" id="detail-split-root">
       <!-- Divider arrastável entre as duas colunas + toggle de colapsar -->
       <div class="detail-col-divider" id="detail-col-divider" role="separator" aria-orientation="vertical" title="Arraste para redimensionar" tabindex="0">
         <button type="button" class="detail-right-toggle" id="detail-right-toggle" onclick="event.stopPropagation(); toggleDetailRightCollapsed()" onmousedown="event.stopPropagation()" title="Recolher comentários" aria-label="Recolher comentários">
@@ -19737,10 +19764,11 @@ function renderDetail() {
       </div>
       <!-- ── COLUNA ESQUERDA — dossiê da demanda ── -->
       <div class="detail-col detail-col-left dd-dossier">
+        ${trashBanner}
         <!-- Header: título + breadcrumb (squad/cliente/projeto/fluxo) -->
         <div class="dd-header">
           <div class="dd-title-row">
-            <div class="detail-title" title="Clique para renomear" onclick="startEditDemandTitle(this)">${esc(d.name)}</div>
+            <div class="detail-title"${ro ? '' : ` title="Clique para renomear" onclick="startEditDemandTitle(this)"`}>${esc(d.name)}</div>
             <div class="dd-title-actions">
               <div id="dd-presence" class="dd-presence" aria-live="polite"></div>
               <button type="button" class="dd-title-copy" title="Copiar link" aria-label="Copiar link" onclick="copyDemandLink('${d.id}', event)">
@@ -19810,7 +19838,7 @@ function renderDetail() {
           </div>
           ${(d.attachments || []).length
             ? `<div class="demand-att-list" id="detail-attachments-list">${renderDemandAttList(d.attachments || [], true)}</div>`
-            : `<div class="demand-att-list" id="detail-attachments-list"><div class="dd-empty">Nenhum arquivo anexado. Arraste arquivos ou cole (Ctrl+V) aqui.</div></div>`}
+            : `<div class="demand-att-list" id="detail-attachments-list"><div class="dd-empty">${ro ? 'Nenhum arquivo anexado.' : 'Nenhum arquivo anexado. Arraste arquivos ou cole (Ctrl+V) aqui.'}</div></div>`}
         </div>
 
         <!-- Section: Apontamentos -->
@@ -19859,7 +19887,7 @@ function renderDetail() {
             ${replyRootId ? `<button type="button" class="chat-compose-stub" onclick="cancelReplyComment()">
               ${avatarHTML(me, 'avatar avatar-sm chat-compose-avatar')}<span>Adicione um comentário</span>
             </button>` : composeHtml}
-            <div class="chat-list">${threadsHtml || '<div class="hours-empty" style="text-align:left;margin-top:16px">Nenhum comentário ainda. Use @ para marcar alguém.</div>'}</div>
+            <div class="chat-list">${threadsHtml || `<div class="hours-empty" style="text-align:left;margin-top:16px">${ro ? 'Nenhum comentário.' : 'Nenhum comentário ainda. Use @ para marcar alguém.'}</div>`}</div>
           </div>
 
           <!-- Checklist -->
@@ -19880,7 +19908,7 @@ function renderDetail() {
           <div id="detail-owner-picker" class="detail-footer-owner" title="Executor da etapa"></div>
           ${d.pausedAt && !isDone(d)
             ? frozenDueHtml
-            : `<input type="date" class="detail-footer-due" id="detail-stage-due" value="${d.stageDueDate || ''}" onchange="markDetailDirty('stageDue'); commitDetailEdits()" title="Prazo da etapa atual">`}
+            : `<input type="date" class="detail-footer-due" id="detail-stage-due" value="${d.stageDueDate || ''}"${ro ? ' disabled' : ''} onchange="markDetailDirty('stageDue'); commitDetailEdits()" title="Prazo da etapa atual">`}
           ${!isDone(d) ? (d.pausedAt
             ? `<button class="detail-footer-nav detail-footer-pause is-paused" onclick="toggleDemandPause()" title="Retomar demanda (pausada ${esc(fmtRelativeTime(d.pausedAt))})" aria-label="Retomar demanda"><i data-lucide="play" class="ic-sm"></i></button>`
             : `<button class="detail-footer-nav detail-footer-pause" onclick="toggleDemandPause()" title="Pausar demanda (congela o prazo)" aria-label="Pausar demanda"><i data-lucide="pause" class="ic-sm"></i></button>`) : ''}
@@ -19919,7 +19947,7 @@ function renderDetail() {
   // Garante que datetime-local inputs recém-renderizados usem o picker customizado
   if (typeof fdpConvertAll === 'function') fdpConvertAll();
   // Drag-and-drop de arquivos no modal de detalhe
-  setupDragDrop('#page-demand-detail .detail-content', 'detail-attachments-list', processDroppedFiles);
+  if (!ro) setupDragDrop('#page-demand-detail .detail-content', 'detail-attachments-list', processDroppedFiles);
   // Paste + drag-and-drop de imagens direto no compositor de comentários
   setupCommentComposer();
   // Restaura o rascunho do compose (localStorage) — sem isso, cada renderDetail
@@ -28898,6 +28926,7 @@ function setupDragDrop(containerSelector, targetListId, callback) {
    imagem no rich text do comentário) e nenhum modal está aberto por cima. */
 document.addEventListener('paste', e => {
   if (!detailId || !document.getElementById('detail-attachments-list')) return;
+  if (demandById(detailId)?._trash) return;
   const t = e.target;
   if (t && (t.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]'))) return;
   if (document.querySelector('.modal-overlay.open, .modal.open, #att-preview-modal.open')) return;
@@ -45367,13 +45396,16 @@ function trashRowHTML(type, it) {
   if (it.workspaceName) ctxBits.push(esc(it.workspaceName));
   const meta = [`Excluído ${relTimeHTML(it.deletedAt)}${who}`].concat(ctxBits).join(' · ');
   const left = trashTimeLeft(it.purgeAt);
-  return `<div class="trash-item">
-    <div class="trash-item-main">
+  // Demanda abre o detalhe completo em modo somente leitura.
+  const viewable = type === 'demands';
+  return `<div class="trash-item${viewable ? ' is-viewable' : ''}">
+    <div class="trash-item-main"${viewable ? ` role="button" tabindex="0" title="Ver detalhes" onclick="openTrashDemand('${esc(it.id)}')" onkeydown="if(event.key==='Enter'){event.preventDefault();openTrashDemand('${esc(it.id)}')}"` : ''}>
       <div class="trash-item-name">${name}</div>
       <div class="trash-item-meta">${meta}</div>
     </div>
     <div class="trash-item-purge${left.soon ? ' soon' : ''}" title="Removido definitivamente após 30 dias">${left.label}</div>
     <div class="trash-item-actions">
+      ${viewable ? `<button class="btn btn-ghost btn-sm" onclick="openTrashDemand('${esc(it.id)}')"><i data-lucide="eye" class="ic-sm"></i> Ver</button>` : ''}
       <button class="btn btn-ghost btn-sm" onclick="restoreTrashItem('${type}','${esc(it.id)}')">Restaurar</button>
       <button class="btn btn-ghost btn-sm trash-purge-btn" title="Excluir definitivamente" onclick="purgeTrashItem('${type}','${esc(it.id)}')"><i data-lucide="trash-2" class="ic-sm"></i></button>
     </div>
@@ -45397,6 +45429,38 @@ async function restoreTrashItem(type, id) {
     if (typeof refreshData === 'function') await refreshData();
     toast('Item restaurado.', 'success');
     renderTrash();
+  } catch (e) {
+    toast('Falha ao restaurar: ' + (e.message || 'erro'), 'error');
+  }
+}
+
+/* Abre a demanda da lixeira no detalhe, somente leitura. GET /trash/demands/:id
+   devolve a demanda inteira (o GET normal ignora excluídas). */
+async function openTrashDemand(id, opts) {
+  let d;
+  try {
+    d = await api('/trash/demands/' + encodeURIComponent(id));
+  } catch (e) {
+    toast('Não foi possível abrir: ' + (e.message || 'erro'), 'error');
+    if (opts?.fromRoute) { navReplace('/trash'); applyRoute(); }
+    return;
+  }
+  _trashDemand = Object.assign(d, { _trash: true });
+  stagesEditDraft = null;
+  commentReplyTo = null;
+  detailActiveTab = opts?.tab || 'comments';
+  showDetail(d.id, opts?.fromRoute ? { replace: true } : undefined);
+}
+async function restoreOpenTrashDemand() {
+  const d = demandById(detailId);
+  if (!d?._trash) return;
+  try {
+    await api(`/trash/demands/${d.id}/restore`, 'POST');
+    _trashDemand = null;
+    if (typeof refreshData === 'function') await refreshData();
+    toast('Demanda restaurada.', 'success');
+    if (demandById(d.id)) showDetail(d.id, { replace: true });
+    else closeDemandDetail();
   } catch (e) {
     toast('Falha ao restaurar: ' + (e.message || 'erro'), 'error');
   }

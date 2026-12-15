@@ -13079,7 +13079,39 @@ tr.demand-row:hover {
 .trash-item-purge { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
 .trash-item-purge.soon { color: var(--danger); font-weight: 600; }
 .trash-item-actions { display: flex; gap: 6px; align-items: center; }
+.trash-item.is-viewable .trash-item-main { cursor: pointer; }
+.trash-item.is-viewable .trash-item-main:hover .trash-item-name { color: var(--accent-text, var(--accent)); }
+.trash-item.is-viewable .trash-item-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-sm); }
+.trash-item-actions .btn i, .trash-item-actions .btn svg { margin-right: 2px; }
 .trash-purge-btn { color: var(--text-muted); padding: 6px 8px; }
+
+/* Demanda aberta da lixeira: detalhe completo, somente leitura. */
+.dd-trash-banner {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; margin-bottom: 14px;
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--hairline));
+  background: color-mix(in srgb, var(--danger) 6%, var(--surface));
+  border-radius: var(--radius);
+}
+.dd-trash-banner-ic { width: 32px; height: 32px; border-radius: var(--radius-sm); display: grid; place-items: center; background: var(--danger-dim); color: var(--danger); flex-shrink: 0; }
+.dd-trash-banner-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.dd-trash-banner-txt strong { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.dd-trash-banner-txt small { font-size: 12px; color: var(--text-muted); }
+.dd-trash-banner .btn { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.detail-content.is-readonly .detail-title { cursor: default; }
+.detail-content.is-readonly .detail-title:hover { background: none; color: inherit; }
+.detail-content.is-readonly :is(
+  .dd-title-copy, .detail-edit-btn, .inline-edit-status-chip, .dd-section-actions,
+  .dd-brief-add, .dd-brief-del, .dd-brief-card .btn-primary, .att-card-act.danger,
+  .appt-actions, .detail-actions-left, #detail-remind-btn, .detail-icon-btn.danger,
+  .detail-actions-right > .detail-icon-btn:not(#detail-activity-btn),
+  .chat-compose-wrap, .chat-compose-stub, .chat-comment-actions, .chat-reaction-wrap, .chat-comment-reply,
+  .checklist-add, .checklist-del, .checklist-grip,
+  .detail-footer-nav
+) { display: none !important; }
+/* Mostra, mas não deixa mexer: reações, checklist, etapas e rodapé (etapa/executor/prazo). */
+.detail-content.is-readonly :is(.reaction-chip, .checklist-item, #tab-stages-body, .detail-footer-v2) { pointer-events: none; }
+.detail-content.is-readonly #tab-stages-body :is(.btn, .stages-edit-menu-btn, .stages-edit-grip) { display: none !important; }
 .trash-purge-btn:hover { color: var(--danger); background: var(--danger-dim); }
 .trash-empty { text-align: center; padding: 56px 20px; color: var(--text-muted); }
 .trash-empty-icon {

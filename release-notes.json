@@ -1,5 +1,20 @@
 [
   {
+    "id": "2026-12-14-lixeira-ver-demanda",
+    "date": "2026-12-14",
+    "title": "Veja demandas excluídas por completo na Lixeira",
+    "highlights": [
+      "Na Lixeira, clique numa demanda excluída ou no botão Ver para abrir a demanda inteira.",
+      "Aparece tudo: descrição, briefing, anexos, apontamentos, comentários, checklist, etapas e o histórico de atividade.",
+      "A demanda abre só para consulta. Não dá para comentar, mudar de etapa, marcar o checklist nem editar nada.",
+      "Um aviso no topo mostra quem excluiu, quando e quantos dias faltam para a remoção definitiva.",
+      "O botão Restaurar, no mesmo aviso, traz a demanda de volta e já abre ela pronta para editar."
+    ],
+    "hideFor": [
+      "freelancer"
+    ]
+  },
+  {
     "id": "2026-12-14-ajustar-foto",
     "date": "2026-12-14",
     "title": "Ajuste a foto antes de enviar",
