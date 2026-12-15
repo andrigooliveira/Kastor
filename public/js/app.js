@@ -5748,9 +5748,10 @@ async function obAvatarPicked(ev) {
   const file = ev.target.files[0];
   ev.target.value = '';
   if (!file || !_ob) return;
-  if (!/^image\//.test(file.type)) { toast('Escolha uma imagem (JPG, PNG…).', 'error'); return; }
+  const avatar = await openAvatarCropper(file, { shape: 'circle', size: 400 });
+  if (!avatar || !_ob) return;
   try {
-    me = await api('/me', 'PUT', { avatar: await _squareAvatarData(file, 320) });
+    me = await api('/me', 'PUT', { avatar });
     renderSidebarUser();
     _obRenderPhoto();
   } catch (e) { toast(e.message || 'Não foi possível enviar a foto.', 'error'); }
@@ -26625,21 +26626,14 @@ function removeProjectAvatar() {
   projAvatarData = null;
   refreshProjectAvatarPreview();
 }
-function handleProjectAvatar(ev) {
-  const file = ev.target.files[0]; if (!file) return;
-  const img = new Image();
-  img.onload = () => {
-    const s = 256;
-    const canvas = document.createElement('canvas');
-    canvas.width = s; canvas.height = s;
-    const min = Math.min(img.width, img.height);
-    const sx = (img.width - min) / 2, sy = (img.height - min) / 2;
-    canvas.getContext('2d').drawImage(img, sx, sy, min, min, 0, 0, s, s);
-    projAvatarData = canvas.toDataURL('image/jpeg', 0.85);
-    refreshProjectAvatarPreview();
-  };
-  img.src = URL.createObjectURL(file);
+async function handleProjectAvatar(ev) {
+  const file = ev.target.files[0];
   ev.target.value = '';
+  if (!file) return;
+  const data = await openAvatarCropper(file, { shape: 'rounded', size: 400 });
+  if (!data) return;
+  projAvatarData = data;
+  refreshProjectAvatarPreview();
 }
 let projectModalClientId = null; // cliente associado nesta abertura do modal
 async function openProjectModal(id, presetClientId) {
@@ -36153,31 +36147,215 @@ async function sendMyPasswordReset() {
     toast(`${T('Enviamos o link para redefinir a senha para')} ${r.email || me.email}.`);
   } catch (e) { if (!e._apiSilent) toast(e.message, 'error'); }
 }
-// Recorta a imagem no centro e reduz pra 160×160 (JPEG): foto de perfil.
-function _squareAvatarData(file, size = 160) {
-  return new Promise((resolve, reject) => {
+/* ── Reenquadrar foto ──────────────────────────────────────────────────
+   openAvatarCropper(file, { shape, size }) → Promise<dataURL JPEG | null>.
+   Abre um modal com a imagem atrás de uma máscara no formato em que ela vai
+   aparecer (círculo pra pessoas, quadrado arredondado pra cliente/projeto).
+   Arrastar move, roda do mouse / pinça / controle deslizante dão zoom, setas
+   do teclado ajustam fino. A imagem sempre cobre o recorte inteiro (sem
+   bordas vazias). Cancelar resolve null. */
+let _crop = null;
+function openAvatarCropper(file, opts = {}) {
+  const shape = opts.shape === 'rounded' ? 'rounded' : 'circle';
+  const outSize = opts.size || 400;
+  return new Promise((resolve) => {
+    if (!file || !/^image\//.test(file.type)) { toast('Escolha uma imagem (JPG, PNG…).', 'error'); return resolve(null); }
+    const url = URL.createObjectURL(file);
     const img = new Image();
-    const reader = new FileReader();
-    reader.onload = e => { img.src = e.target.result; };
-    reader.onerror = () => reject(new Error('Não foi possível ler a imagem.'));
-    img.onerror = () => reject(new Error('Imagem inválida.'));
+    img.onerror = () => { URL.revokeObjectURL(url); toast('Não foi possível abrir essa imagem.', 'error'); resolve(null); };
     img.onload = () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = size; canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      const min = Math.min(img.width, img.height);
-      ctx.drawImage(img, (img.width - min) / 2, (img.height - min) / 2, min, min, 0, 0, size, size);
-      resolve(canvas.toDataURL('image/jpeg', 0.85));
+      let ov = document.getElementById('crop-modal');
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'crop-modal';
+        ov.className = 'modal-overlay';
+        ov.dataset.noAutofocus = '1';
+        ov.innerHTML = `<div class="modal modal-sm crop-modal" data-no-outside-close="1" role="dialog" aria-labelledby="crop-title">
+          <div class="modal-header"><div class="modal-title" id="crop-title">Ajustar foto</div><button class="modal-close" onclick="_cropFinish(false)" aria-label="Fechar"><i data-lucide="x" class="ic-sm"></i></button></div>
+          <div class="modal-body">
+            <div class="crop-stage" id="crop-stage" tabindex="0" aria-label="Área de recorte. Arraste para mover; use as setas para ajustar e + ou − para zoom.">
+              <img id="crop-img" alt="" draggable="false">
+              <div class="crop-mask" id="crop-mask"></div>
+            </div>
+            <div class="crop-zoom">
+              <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick="_cropZoomBy(-0.2)" aria-label="Diminuir zoom"><i data-lucide="zoom-out" class="ic-sm"></i></button>
+              <input type="range" id="crop-zoom" min="1" max="4" step="0.01" value="1" aria-label="Zoom" oninput="_cropSetZoom(+this.value)">
+              <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick="_cropZoomBy(0.2)" aria-label="Aumentar zoom"><i data-lucide="zoom-in" class="ic-sm"></i></button>
+            </div>
+            <div class="crop-preview">
+              <span class="crop-preview-label">Como vai aparecer</span>
+              <canvas id="crop-pv-lg" class="crop-pv" width="144" height="144" style="width:72px;height:72px"></canvas>
+              <canvas id="crop-pv-md" class="crop-pv" width="80" height="80" style="width:40px;height:40px"></canvas>
+              <canvas id="crop-pv-sm" class="crop-pv" width="48" height="48" style="width:24px;height:24px"></canvas>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-ghost" onclick="_cropReset()" style="margin-right:auto">Centralizar</button>
+            <button class="btn btn-ghost" onclick="_cropFinish(false)">Cancelar</button>
+            <button class="btn btn-confirm" id="crop-ok" onclick="_cropFinish(true)">Aplicar</button>
+          </div>
+        </div>`;
+        document.body.appendChild(ov);
+        _cropBindStage($('crop-stage'));
+      }
+      ov.querySelector('.crop-modal').classList.toggle('is-rounded', shape === 'rounded');
+      $('crop-img').src = url;
+      _crop = { img, url, shape, outSize, resolve, zoom: 1, x: 0, y: 0, pointers: new Map(), pinch: null };
+      openModal('crop-modal');
+      requestAnimationFrame(() => { _cropReset(); $('crop-stage').focus(); });
     };
-    reader.readAsDataURL(file);
+    img.src = url;
   });
+}
+// Geometria: o recorte é um quadrado de lado C centralizado no palco; a imagem
+// tem escala base que faz o menor lado cobrir C, multiplicada pelo zoom.
+function _cropGeom() {
+  const stage = $('crop-stage');
+  const S = stage.clientWidth;
+  const C = S - 2 * Math.round(S * 0.08);
+  const { img } = _crop;
+  const scale = (C / Math.min(img.naturalWidth, img.naturalHeight)) * _crop.zoom;
+  return { S, C, scale, dw: img.naturalWidth * scale, dh: img.naturalHeight * scale };
+}
+function _cropClamp() {
+  const g = _cropGeom();
+  const mx = Math.max(0, (g.dw - g.C) / 2), my = Math.max(0, (g.dh - g.C) / 2);
+  _crop.x = Math.min(mx, Math.max(-mx, _crop.x));
+  _crop.y = Math.min(my, Math.max(-my, _crop.y));
+  return g;
+}
+function _cropRender() {
+  if (!_crop) return;
+  const g = _cropClamp();
+  const el = $('crop-img');
+  el.style.width = g.dw + 'px';
+  el.style.height = g.dh + 'px';
+  el.style.transform = `translate(${(g.S - g.dw) / 2 + _crop.x}px, ${(g.S - g.dh) / 2 + _crop.y}px)`;
+  const m = $('crop-mask');
+  m.style.width = m.style.height = g.C + 'px';
+  $('crop-zoom').value = _crop.zoom;
+  _cropDrawPreviews();
+}
+// Retângulo de origem (em pixels da imagem) que cai dentro do recorte.
+function _cropSourceRect() {
+  const g = _cropClamp();
+  const side = g.C / g.scale;
+  const cx = _crop.img.naturalWidth / 2 - _crop.x / g.scale;
+  const cy = _crop.img.naturalHeight / 2 - _crop.y / g.scale;
+  return { sx: cx - side / 2, sy: cy - side / 2, side };
+}
+let _cropPvRaf = 0;
+function _cropDrawPreviews() {
+  cancelAnimationFrame(_cropPvRaf);
+  _cropPvRaf = requestAnimationFrame(() => {
+    if (!_crop) return;
+    const r = _cropSourceRect();
+    ['crop-pv-lg', 'crop-pv-md', 'crop-pv-sm'].forEach(id => {
+      const cv = $(id); if (!cv) return;
+      const ctx = cv.getContext('2d');
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(_crop.img, r.sx, r.sy, r.side, r.side, 0, 0, cv.width, cv.height);
+    });
+  });
+}
+function _cropSetZoom(z, ax = 0, ay = 0) {
+  if (!_crop) return;
+  const nz = Math.min(4, Math.max(1, z));
+  // Zoom ancorado num ponto (relativo ao centro do palco): o pixel sob o
+  // cursor/pinça continua no mesmo lugar.
+  const k = nz / _crop.zoom;
+  _crop.x = ax - (ax - _crop.x) * k;
+  _crop.y = ay - (ay - _crop.y) * k;
+  _crop.zoom = nz;
+  _cropRender();
+}
+function _cropZoomBy(d) { if (_crop) _cropSetZoom(_crop.zoom + d); }
+function _cropReset() { if (!_crop) return; _crop.zoom = 1; _crop.x = 0; _crop.y = 0; _cropRender(); }
+function _cropBindStage(stage) {
+  const rel = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left - b.width / 2, e.clientY - b.top - b.height / 2]; };
+  stage.addEventListener('pointerdown', (e) => {
+    if (!_crop) return;
+    stage.setPointerCapture(e.pointerId);
+    _crop.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    stage.classList.add('is-dragging');
+    if (_crop.pointers.size === 2) {
+      const [a, b] = [..._crop.pointers.values()];
+      _crop.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: _crop.zoom };
+    }
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!_crop || !_crop.pointers.has(e.pointerId)) return;
+    const prev = _crop.pointers.get(e.pointerId);
+    _crop.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (_crop.pointers.size >= 2 && _crop.pinch) {
+      const [a, b] = [..._crop.pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const [ax, ay] = rel({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 });
+      _cropSetZoom(_crop.pinch.z * (d / _crop.pinch.d), ax, ay);
+    } else {
+      _crop.x += e.clientX - prev.x;
+      _crop.y += e.clientY - prev.y;
+      _cropRender();
+    }
+  });
+  const up = (e) => {
+    if (!_crop) return;
+    _crop.pointers.delete(e.pointerId);
+    if (_crop.pointers.size < 2) _crop.pinch = null;
+    if (!_crop.pointers.size) stage.classList.remove('is-dragging');
+  };
+  stage.addEventListener('pointerup', up);
+  stage.addEventListener('pointercancel', up);
+  stage.addEventListener('wheel', (e) => {
+    if (!_crop) return;
+    e.preventDefault();
+    const [ax, ay] = rel(e);
+    _cropSetZoom(_crop.zoom * Math.exp(-e.deltaY * 0.0015), ax, ay);
+  }, { passive: false });
+  stage.addEventListener('keydown', (e) => {
+    if (!_crop) return;
+    const step = e.shiftKey ? 20 : 4;
+    const moves = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+    if (moves[e.key]) { e.preventDefault(); _crop.x += moves[e.key][0]; _crop.y += moves[e.key][1]; _cropRender(); }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); _cropZoomBy(0.1); }
+    else if (e.key === '-') { e.preventDefault(); _cropZoomBy(-0.1); }
+    else if (e.key === 'Enter') { e.preventDefault(); _cropFinish(true); }
+  });
+  window.addEventListener('resize', () => { if (_crop) _cropRender(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && _crop && $('crop-modal')?.classList.contains('open')) { e.preventDefault(); _cropFinish(false); }
+  });
+}
+function _cropFinish(apply) {
+  if (!_crop) return;
+  const c = _crop;
+  let data = null;
+  if (apply) {
+    const r = _cropSourceRect();
+    const out = Math.min(c.outSize, Math.round(r.side)) || c.outSize;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = Math.max(out, 64);
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff'; // PNG com transparência não vira preto no JPEG
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(c.img, r.sx, r.sy, r.side, r.side, 0, 0, cv.width, cv.height);
+    data = cv.toDataURL('image/jpeg', 0.88);
+  }
+  _crop = null;
+  closeModal('crop-modal');
+  URL.revokeObjectURL(c.url);
+  c.resolve(data);
 }
 async function handleAvatarUpload(ev) {
   const file = ev.target.files[0];
   ev.target.value = '';
   if (!file) return;
+  const avatar = await openAvatarCropper(file, { shape: 'circle', size: 400 });
+  if (!avatar) return;
   try {
-    me = { ...me, ...(await api('/me', 'PUT', { avatar: await _squareAvatarData(file) })) };
+    me = { ...me, ...(await api('/me', 'PUT', { avatar })) };
     toast('Foto de perfil atualizada!');
     _afterAccountChange();
   } catch (e2) { toast(e2.message, 'error'); }
@@ -40692,14 +40870,15 @@ function openClientModalEdit() {
   if (currentClientId) openClientModal(currentClientId);
 }
 function refreshClientAvatarPreview() { _entAvatarPreview('c', clientAvatarData); }
-function handleClientAvatarUpload(ev) {
+async function handleClientAvatarUpload(ev) {
   const file = ev.target.files && ev.target.files[0];
-  if (!file) return;
-  if (file.size > 50 * 1024 * 1024) { toast('Imagem excede 50 MB.', 'error'); ev.target.value = ''; return; }
-  const reader = new FileReader();
-  reader.onload = (e) => { clientAvatarData = e.target.result; refreshClientAvatarPreview(); };
-  reader.readAsDataURL(file);
   ev.target.value = '';
+  if (!file) return;
+  if (file.size > 50 * 1024 * 1024) { toast('Imagem excede 50 MB.', 'error'); return; }
+  const data = await openAvatarCropper(file, { shape: 'rounded', size: 400 });
+  if (!data) return;
+  clientAvatarData = data;
+  refreshClientAvatarPreview();
 }
 function removeClientAvatar() {
   clientAvatarData = null;

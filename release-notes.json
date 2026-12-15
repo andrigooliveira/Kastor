@@ -1,5 +1,17 @@
 [
   {
+    "id": "2026-12-14-ajustar-foto",
+    "date": "2026-12-14",
+    "title": "Ajuste a foto antes de enviar",
+    "highlights": [
+      "Ao escolher uma foto de perfil, abre uma janela para enquadrar a imagem antes de salvar.",
+      "O recorte aparece no formato em que a foto vai ficar: redondo para pessoas e com cantos arredondados para clientes e projetos.",
+      "Arraste para mover e use o controle de zoom, a roda do mouse ou o gesto de pinça no celular para aproximar.",
+      "Embaixo, uma prévia mostra a foto nos tamanhos em que ela aparece no reWork.",
+      "Centralizar volta ao enquadramento inicial. Cancelar mantém a foto que já estava."
+    ]
+  },
+  {
     "id": "2026-12-10-atraso-de-etapa-no-historico",
     "date": "2026-12-10",
     "title": "Atrasos de etapa no histórico",
