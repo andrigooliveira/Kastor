@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- Idioma: roda antes de tudo (carrega o dicionário quando não é português). -->
-<script src="/js/i18n.js?v=20261110ff7"></script>
+<script src="/js/i18n.js?v=20261220files7"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>reWork</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -2785,6 +2785,54 @@ html:has(#app-loading-screen:not(.is-hidden)) body{overflow:hidden!important}
     <div class="page" id="page-supportNew"><div class="page-body" id="support-new-body"></div></div>
     <div class="page" id="page-supportTicket"><div class="page-body" id="support-ticket-body"></div></div>
 
+    <!-- ── ARQUIVOS (/files) — renderFiles() ── -->
+    <div class="page" id="page-files">
+      <div class="page-body us-dossier">
+        <div class="us-header">
+          <div class="us-header-block">
+            <nav class="fl-crumbs" id="fl-crumbs" aria-label="Caminho" hidden></nav>
+            <h2 class="capacity-title" id="fl-title">Arquivos</h2>
+            <div class="capacity-subtitle" id="fl-sub"></div>
+          </div>
+          <div class="us-header-actions fl-actions" id="fl-actions" hidden>
+            <button class="btn btn-ghost btn-sm" id="fl-share-btn" onclick="flShare(_fl.folder)" hidden><i data-lucide="user-plus" class="ic-sm"></i> Compartilhar</button>
+            <button class="btn btn-ghost btn-sm" onclick="flNewFolder()"><i data-lucide="folder-plus" class="ic-sm"></i> Nova pasta</button>
+            <button class="btn btn-ghost btn-sm fl-send-dir" onclick="$('fl-in-dir').click()"><i data-lucide="folder-up" class="ic-sm"></i> Enviar pasta</button>
+            <button class="btn btn-primary btn-sm" onclick="$('fl-in-files').click()"><i data-lucide="upload" class="ic-sm"></i> Enviar arquivos</button>
+            <input type="file" id="fl-in-files" multiple hidden onchange="_flPicked(this)">
+            <input type="file" id="fl-in-dir" webkitdirectory hidden onchange="_flPicked(this)">
+          </div>
+        </div>
+        <div class="filters-bar fl-sel" id="fl-sel" role="toolbar" aria-label="Itens selecionados" hidden>
+          <button type="button" class="icon-btn" onclick="_flClear()" title="Limpar seleção" aria-label="Limpar seleção"><i data-lucide="x" class="ic-sm"></i></button>
+          <span class="fl-sel-info"><b id="fl-sel-count" aria-live="polite"></b><span class="fl-meta" id="fl-sel-size"></span></span>
+          <button type="button" class="btn btn-ghost btn-sm" id="fl-sel-all" onclick="_flPickAll()">Selecionar tudo</button>
+          <span class="fl-gap"></span>
+          <button type="button" class="btn btn-ghost btn-sm" id="fl-sel-dl" onclick="_flDownload([..._fl.sel])"><i data-lucide="download" class="ic-sm"></i> Baixar</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="fl-sel-mv" onclick="flMove([..._fl.sel])"><i data-lucide="folder-input" class="ic-sm"></i> Mover</button>
+          <button type="button" class="btn btn-ghost btn-sm fl-sel-rm" id="fl-sel-rm" onclick="flTrash([..._fl.sel])"><i data-lucide="trash-2" class="ic-sm"></i> Excluir</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="fl-sel-back" onclick="flRestore([..._fl.sel])"><i data-lucide="rotate-ccw" class="ic-sm"></i> Restaurar</button>
+        </div>
+        <div class="filters-bar fl-bar-top" id="fl-bar-top">
+          <div class="filter-input-wrap" id="fl-search-wrap">
+            <i data-lucide="search" class="filter-input-icon ic-sm"></i>
+            <input class="filter-input filter-input--with-icon" id="fl-search" type="search" autocomplete="off" aria-label="Buscar" oninput="_flSearch(this.value)">
+          </div>
+          <span class="fl-gap"></span>
+          <button type="button" class="btn btn-ghost btn-sm" id="fl-trash-btn" onclick="openFiles(_fl.area, null, true)" hidden><i data-lucide="trash-2" class="ic-sm"></i> Lixeira</button>
+          <select class="filter-select" id="fl-sort" aria-label="Ordenar" data-no-cdrop onchange="_flSetSort(this.value)" hidden>
+            <option value="name">Nome</option><option value="recent">Mais recentes</option><option value="size">Maiores</option>
+          </select>
+          <div class="seg" id="fl-view" role="group" aria-label="Exibição" hidden>
+            <button type="button" class="seg-btn" data-view="grid" title="Grade" aria-label="Grade" onclick="_flSetView('grid')"><i data-lucide="layout-grid"></i></button>
+            <button type="button" class="seg-btn" data-view="list" title="Lista" aria-label="Lista" onclick="_flSetView('list')"><i data-lucide="list"></i></button>
+          </div>
+        </div>
+        <div id="fl-list" class="fl-list"></div>
+        <div class="fl-drop-hint" aria-hidden="true"><span><i data-lucide="upload" class="ic-sm"></i> Solte para enviar para esta pasta</span></div>
+      </div>
+    </div>
+
     <!-- ── PROTÓTIPOS (/prototypes) — renderPrototypes() ── -->
     <div class="page" id="page-prototypes">
       <div class="page-body us-dossier">
@@ -5432,7 +5480,7 @@ html:has(#app-loading-screen:not(.is-hidden)) body{overflow:hidden!important}
 
 <!-- boot.js decide se carrega o app.js pesado (só após /me OK ou login).
      Deslogados nunca pagam o custo de parse do app.js. -->
-<script src="/js/boot.js?v=20261214crop1" defer></script>
+<script src="/js/boot.js?v=20261220files25" defer></script>
   <!-- ── MODAL DE WEBHOOK ── -->
   <div class="modal-overlay" id="webhook-modal">
     <div class="modal modal-md">

@@ -116,7 +116,8 @@ self.addEventListener('fetch', event => {
 
   // Prévia de protótipo (/p/<token>): página de fora do app. Passa direto —
   // senão a navegação gravaria a prévia no lugar do shell offline.
-  if (url.pathname.startsWith('/p/')) return;
+  // O mesmo vale para a pasta aberta por link (/shared/<token>).
+  if (url.pathname.startsWith('/p/') || url.pathname.startsWith('/shared/')) return;
 
   // Navegação (documento HTML) → network-first, fallback pro shell cacheado.
   if (req.mode === 'navigate') {

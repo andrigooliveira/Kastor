@@ -27,9 +27,11 @@ WORKDIR /app
 # É pesado (~250MB extra na imagem), mas é a ÚNICA forma de ter fidelidade
 # 100% no viewer sem depender do usuário instalar nada. Fica embutido no
 # container — do ponto de vista do produto, é interno.
+# ffmpeg tira a miniatura e os quadros dos vídeos do reWork Arquivos.
 # ttf-dejavu evita substituição estranha de fontes que faltam no arquivo.
 RUN apk add --no-cache \
       libreoffice \
+      ffmpeg \
       ttf-dejavu ttf-liberation ttf-freefont \
       font-noto-cjk
 ENV SOFFICE_PATH=/usr/bin/soffice

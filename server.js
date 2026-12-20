@@ -141,6 +141,7 @@ async function loadDB() {
   extractInlineBase64();
   backfillAttachmentSizes();
   if (prototypesApi) prototypesApi.cleanOrphans();
+  if (filesApi) await filesApi.start().catch(e => console.error('[files] não iniciou:', e.message));
   await loadAdminDiscordDefaults(); // carrega defaults de DM do Discord (KV)
   await seedDemandTypes(); // popula a biblioteca de tipos a partir dos fluxos (1x)
   // Migração de folders legados do cofre — cria entidades a partir do campo
@@ -1356,6 +1357,7 @@ function notify(targetUserId, type, data, triggerUserId, baseUrl) {
     stageName: data.stageName || null,
     commentText: data.commentText || null,
     ...(data.commentId ? { commentId: data.commentId } : {}),
+    ...(data.folderId ? { folderId: data.folderId } : {}),
     ...(data.emoji ? { emoji: data.emoji } : {}),
     read: false, createdAt: nowISO()
   };
@@ -1439,6 +1441,7 @@ function pushContentFor(n, lang) {
     case 'invite_accepted':return { title: 'New team member', body: `${from ? from.name : dn} accepted the invite and joined reWork` };
     case 'doc_approved':   return { title: 'Document approved', body: `${n.fromName || 'The client'} approved ${n.docTitle || dn}${c ? ': ' + c : ''}` };
     case 'doc_changes':    return { title: 'Changes requested', body: `${n.fromName || 'The client'} requested changes to ${n.docTitle || dn}${c ? ': ' + c : ''}` };
+    case 'folder_shared':  return { title: `${who} shared a folder with you`, body: dn };
     case 'test':           return { title: 'Notifications on', body: "This is how reWork alerts will arrive on this device." };
     default:               return { title: 'reWork', body: `Update on ${dn}` };
   }
@@ -1454,6 +1457,7 @@ function pushContentFor(n, lang) {
     case 'invite_accepted':return { title: 'Novo membro na equipe', body: `${from ? from.name : dn} aceitou o convite e entrou no reWork` };
     case 'doc_approved':   return { title: 'Documento aprovado', body: `${n.fromName || 'O cliente'} aprovou ${n.docTitle || dn}${c ? ': ' + c : ''}` };
     case 'doc_changes':    return { title: 'Ajustes pedidos', body: `${n.fromName || 'O cliente'} pediu ajustes em ${n.docTitle || dn}${c ? ': ' + c : ''}` };
+    case 'folder_shared':  return { title: `${who} compartilhou uma pasta com você`, body: dn };
     case 'test':           return { title: 'Notificações ativadas', body: 'É assim que os avisos do reWork vão chegar neste aparelho.' };
     default:               return { title: 'reWork', body: `Novidade em ${dn}` };
   }
@@ -1477,7 +1481,7 @@ function sendPushFor(user, n) {
   if (n.type !== 'test' && user.pushPrefs && user.pushPrefs[n.type] === false) return;
   const lang = userLang(user);
   const { title, body } = pushContentFor(n, lang);
-  const url = n.demandId ? _demandPathFor(n.demandId) : (n.docId ? '/hub/docs' : '/');
+  const url = n.demandId ? _demandPathFor(n.demandId) : (n.docId ? '/hub/docs' : n.folderId ? '/files/shared/' + n.folderId : '/');
   const actions = pushActionsFor(n, lang);
   const payload = JSON.stringify({ title, body, url, tag: n.demandId || n.docId || n.id, notificationId: n.id, actions });
   setImmediate(async () => {
@@ -7045,11 +7049,13 @@ function orgStorageAll(force) {
 }
 let prototypesApi = null; // prototypes.js (sites pra aprovação) — montado junto do suporte
 let decksApi = null;      // decks.js (reWork Presentations)
-// Anexos + arquivos dos protótipos (que não passam por /uploads).
+let filesApi = null;      // files.js (reWork Arquivos) — null enquanto FILES_ORGS não liga ninguém
+// Anexos + arquivos dos protótipos e do reWork Arquivos (que não passam por /uploads).
 const orgStorage = (orgId) => {
   const st = orgStorageAll().get(orgId) || { bytes: 0, files: 0 };
   const pr = prototypesApi ? prototypesApi.orgUsage(orgId) : null;
-  return pr ? { bytes: st.bytes + pr.bytes, files: st.files + pr.files } : st;
+  const fl = filesApi ? filesApi.orgUsage(orgId) : null;
+  return { bytes: st.bytes + (pr ? pr.bytes : 0) + (fl ? fl.bytes : 0), files: st.files + (pr ? pr.files : 0) + (fl ? fl.files : 0) };
 };
 // Upload recém-feito ainda não está em nenhum item: soma na hora pro limite valer.
 function noteOrgUpload(orgId, bytes) {
@@ -7097,6 +7103,7 @@ function purgeOrg(org) {
     for (const m of json.matchAll(UPLOAD_REF_RE)) keep.add(m[1]);
   }
   if (prototypesApi) prototypesApi.purgeOrg(orgId);
+  if (filesApi) filesApi.purgeOrg(orgId).catch(e => console.error('[files] apagar organização:', e.message));
   // Calcula tudo antes de remover: é o squad que diz a organização de cada item.
   const doomed = [];
   for (const t of ENTITY_TYPES) {
@@ -7273,7 +7280,8 @@ function orgPublic(org, role) {
       performance: !!org.isDefault,
       email: mailEnabled(),
       google: googleCal.isConfigured()
-    }
+    },
+    files: !!(filesApi && filesApi.orgs.has(org.id)) // reWork Arquivos
   };
 }
 function myOrgs(user) {
@@ -7499,6 +7507,31 @@ prototypesApi = require('./prototypes')(app, {
     return (s && allUsers().find(u => u.id === s.userId)) || null;
   }
 });
+// reWork Arquivos (files.js) — desligado até FILES_ORGS listar a organização.
+// Configuração errada desliga só este módulo; o resto do reWork sobe normal.
+try {
+  const { setupFiles, optionsFromEnv, orgsFromEnv } = require('./files');
+  const orgs = orgsFromEnv(process.env);
+  if (orgs.size) filesApi = setupFiles(app, { ...optionsFromEnv(process.env, DATA_DIR), pool: store._pool, orgs, requireAuth, blockFreelancer, storageLimitError,
+    mime: EXT_TO_MIME, inlineSafe: INLINE_SAFE_EXT, makeThumb: _sharp ? _makeThumb : null, findSoffice,
+    // Compartilhar pastas: quem está na organização, e o aviso no sino.
+    orgActive: tenancy.orgActive,
+    orgPeople: () => (db.users || []).filter(u => u.active !== false),
+    onShare: (userId, node, by) => notify(userId, 'folder_shared', { demandName: node.name, folderId: node.id }, by.id),
+    shareLimit: makeRateLimit(new Map(), 1500, 'consultas'),
+    // Área de um cliente segue a equipe dele; cliente excluído some junto.
+    canAccess: (user, area) => {
+      const id = area.slice(2);
+      if (area[0] === 'w') return (db.workspaces || []).some(w => w.id === id) && canAccessWs(user, id);
+      const c = (db.clients || []).find(x => x.id === id && notDeleted(x));
+      return !!c && canAccessWs(user, c.workspaceId);
+    },
+    areaInfo: (user) => {
+      const ws = wsIdsFor(user);
+      return [...ws.map(id => 'w:' + id), ...(db.clients || []).filter(c => notDeleted(c) && ws.includes(c.workspaceId)).map(c => 'c:' + c.id)];
+    }
+  });
+} catch (e) { console.error('[files] desligado por erro de configuração:', e.message); }
 // reWork Presentations (decks.js) — API /api/decks e sala /rt/decks/<id>
 decksApi = require('./decks')(app, {
   getDb: () => db, getRawDb: () => rawDb, saveEntity, uid, nowISO, requireAuth, canAccessWs,

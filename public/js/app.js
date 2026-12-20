@@ -160,6 +160,7 @@ const PAGE_TO_PATH = {
   performance:  '/performance',
   gallery:      '/gallery',
   prototypes:   '/prototypes',
+  files:        '/files',
   menu:         '/menu'
   // Kastor Docs (writer) NÃO tá aqui — é uma página standalone servida em /writer
   // por um HTML próprio (public/writer.html). Não passa pelo SPA principal.
@@ -250,6 +251,7 @@ function pageUrlFor(page)  {
   if (page === 'person') return '/people/' + _optSuffix(() => (userById(_personId) || me).username);
   if (page === 'integrations') return '/integrations' + _optSuffix(() => '/' + _integrationsTab);
   if (page === 'passwords') return '/passwords' + _optSuffix(() => pwState.selectedFolderId && pwState.selectedFolderId !== '__all__' ? '/folders/' + pwState.selectedFolderId : '');
+  if (page === 'files') return _optSuffix(() => _flPath()) || '/files';
   if (page === 'org') return '/organization' + _optSuffix(() => _orgTab && _orgTab !== 'overview' ? '/' + ORG_TAB_PATHS[_orgTab] : '');
   // 404: preserva a URL digitada (não canoniza pra /home).
   if (page === 'notfound') return appPath();
@@ -285,6 +287,8 @@ function parseRoute(path) {
   {
     let mm;
     if ((mm = p.match(/^\/home\/(forecast|radar|activity|prio|recent)$/))) return { page: 'dashboard', dashTab: mm[1] };
+    if ((mm = p.match(/^\/files\/shared\/([a-f0-9]{24})(?:\/([a-f0-9]{24}))?$/))) return { page: 'files', area: 's:' + mm[1], folder: mm[2] };
+    if ((mm = p.match(/^\/files\/(clients|teams)\/([^/]+)(?:\/(trash|[a-f0-9]{24}))?$/))) return { page: 'files', area: (mm[1] === 'teams' ? 'w:' : 'c:') + extractRouteId(mm[2]), folder: mm[3] };
     if ((mm = p.match(/^\/support\/(\d+)$/))) return { page: 'supportTicket', ticket: mm[1] };
     if (p === '/demands')                 return { page: 'list', listView: 'table' };
     if (p === '/demands/kanban')          return { page: 'list', listView: 'kanban', kanbanMode: 'attention' };
@@ -521,6 +525,11 @@ function _applyRouteStateBeforeRender(r) {
     _personEdit = !!r.edit;
   }
   if (r.page === 'org' && r.orgTab) _orgTab = r.orgTab;
+  if (r.page === 'files') {
+    const area = r.area && _flArea(r.area) ? r.area : null, trash = !!area && r.folder === 'trash';
+    Object.assign(_fl, { area, trash, folder: (area && !trash && r.folder) || null, q: '' });
+    if ($('fl-search')) $('fl-search').value = '';
+  }
   if (r.page === 'supportTicket' && r.ticket && _sup.ticketNumber !== r.ticket) { _sup.ticketNumber = r.ticket; _sup.ticket = null; }
   if (r.page === 'integrations' && r.tab) _integrationsTab = r.tab;
   if (r.page === 'analytics' && r.capView) capacityView = r.capView;
@@ -1052,7 +1061,7 @@ async function api(path, method = 'GET', body) {
   }
   if (!res.ok) {
     const e = new Error(data.error || `Erro ${res.status}`);
-    e.code = data.code; e.field = data.field;
+    e.code = data.code; e.field = data.field; e.status = res.status;
     e._apiKind = 'server';
     if (res.status === 403 && data.code === 'email_required' && !window.__emailGateReload) { window.__emailGateReload = true; setTimeout(() => location.reload(), 300); }
     throw e;
@@ -7816,6 +7825,685 @@ async function closeSupportTicket() {
   catch (e) { toast(e.message, 'error'); }
 }
 
+/* ─── ARQUIVOS (/files) ───
+   Pastas por cliente e por equipe. Só aparece para a organização com o módulo
+   ligado (me.org.files). _fl guarda onde a pessoa está e o que está na tela;
+   _flUp é a fila de envio, que segue rodando ao trocar de página.
+   O envio vai em partes: cai a internet, ele espera e continua; fechou a
+   página, basta escolher o mesmo arquivo de novo que ele retoma de onde
+   parou (o código do envio fica no localStorage). Servidor: files.js e
+   files-tree.js. Nomes de arquivo e pasta levam translate="no". */
+const _fl = { area: null, folder: null, trash: false, data: null, key: '', sig: '', seq: 0, q: '', timer: null, trashDays: 30,
+  view: localStorage.getItem('rw-files-view') === 'list' ? 'list' : 'grid', sort: localStorage.getItem('rw-files-sort') || 'name', drag: null, sel: new Set(), last: null, names: {} };
+const _flOn = () => !!(me && me.org && me.org.files);
+const _flTeam = () => !_fl.data?.role || _fl.data.role === 'team'; // é da equipe dona da pasta
+const _flEdit = () => _fl.data?.role !== 'view';
+const _flCount = (n) => `${n.toLocaleString(LOCALE)} ${n === 1 ? 'arquivo' : 'arquivos'}`;
+const _flItems = (n) => `${n.toLocaleString(LOCALE)} ${n === 1 ? 'item' : 'itens'}`;
+const _flExt = (name) => (/\.([A-Za-z0-9]{1,10})$/.exec(name || '') || [])[1]?.toLowerCase() || '';
+const _flById = (id) => (_fl.data?.items || []).find(n => n.id === id) || null;
+/* 'c:<cliente>', 'w:<equipe>' ou 's:<pasta compartilhada com você>' → nome e avatar. */
+function _flArea(key) {
+  const id = String(key || '').slice(2);
+  if (key?.[0] === 's') return { key, name: _fl.names[id] || 'Pasta', avatar: '<span class="fl-ic fl-ic-folder"><i data-lucide="folder"></i></span>' };
+  if (key?.[0] === 'w') { const w = wsById(id); return w && { key, name: w.name, avatar: `<div class="avatar fl-area-ws" style="--ws:${esc(w.color || 'var(--accent)')}"><i data-lucide="users" class="ic-sm"></i></div>` }; }
+  const c = clientById(id);
+  return c && { key, name: c.name, avatar: clientAvatarHTML(c) };
+}
+function _flPath(area = _fl.area, folder = _fl.folder, trash = _fl.trash) {
+  if (!area) return '/files';
+  if (area[0] === 's') return `/files/shared/${area.slice(2)}${folder ? '/' + folder : ''}`;
+  return `/files/${area[0] === 'w' ? 'teams' : 'clients'}/${slugIdSegment(_flArea(area)?.name, area.slice(2))}${trash ? '/trash' : folder ? '/' + folder : ''}`;
+}
+/* <img>, vídeo e download direto não mandam X-Org-Id: a organização vai na URL. */
+const _flUrl = (n, what, extra = '') => `/api/files/nodes/${n.id}/${what}?org=${encodeURIComponent(_orgId || me.org.id)}&v=${n.version}${extra}`;
+
+function openFiles(area, folder = null, trash = false) {
+  Object.assign(_fl, { area: area || null, folder, trash, q: '' });
+  if ($('fl-search')) $('fl-search').value = '';
+  if (currentPage !== 'files') return goPage('files');
+  navPush(_flPath(), { keepSearch: false });
+  renderFiles();
+  window.scrollTo(0, 0);
+}
+function _flLink(ev, area, folder) {
+  if (_fl.sel.size && folder && _flById(folder)) { ev.preventDefault(); return _flPick(ev, folder); } // escolhendo itens: clicar marca
+  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button) return;
+  ev.preventDefault();
+  openFiles(area, folder || null);
+}
+
+async function renderFiles() {
+  if (!_flOn()) return goPage('dashboard');
+  const q = _fl.q.trim(), key = [_fl.area, _fl.folder, _fl.trash, q].join('|'), seq = ++_fl.seq;
+  if (key !== _fl.key) { _fl.key = key; _fl.sig = ''; _fl.sel.clear(); _fl.last = null; if (!q) _fl.data = null; _flPaint(); }
+  let data;
+  try {
+    if (q) data = { search: true, path: _fl.data?.path || [], ...(await api(`/files/search?q=${encodeURIComponent(q)}${_fl.area ? '&area=' + _fl.area : ''}`)) };
+    else if (!_fl.area) data = await api('/files/areas');
+    else data = await api(`/files/list?area=${_fl.area}${_fl.trash ? '&trash=1' : _fl.folder ? '&folder=' + _fl.folder : ''}`);
+  } catch (e) {
+    if (seq !== _fl.seq || e._apiSilent) return;
+    _fl.sig = ''; _fl.data = { error: e.message, gone: e.code === 'no_folder' };
+    return _flPaint();
+  }
+  if (seq !== _fl.seq) return;
+  if (data.go) { Object.assign(_fl, data.go); navPush(_flPath(), { keepSearch: false }); return renderFiles(); } // a pasta é da sua equipe: abre no lugar dela
+  if (data.trashDays) _fl.trashDays = data.trashDays;
+  data.shared?.forEach?.(n => { _fl.names[n.id] = n.name; });
+  if (data.name) _fl.names[_fl.area.slice(2)] = data.name;
+  // Nada mudou: não repinta (fecharia um menu aberto e piscaria as miniaturas).
+  const sig = JSON.stringify(data);
+  if (sig === _fl.sig) return;
+  _fl.sig = sig; _fl.data = data;
+  _flPaint();
+}
+
+const FL_SORTS = {
+  name: (a, b) => a.name.localeCompare(b.name, LOCALE, { numeric: true, sensitivity: 'base' }),
+  recent: (a, b) => b.updatedAt - a.updatedAt,
+  size: (a, b) => (b.size || 0) - (a.size || 0)
+};
+function _flPaint() {
+  const host = $('fl-list');
+  if (!host) return;
+  const d = _fl.data, area = _fl.area && _flArea(_fl.area), inside = !!_fl.area, searching = !!_fl.q.trim();
+  const path = (!_fl.trash && d?.path) || [];
+  /* Cabeçalho: caminho em cima, pasta atual no título. */
+  const crumbs = inside ? [{ label: 'Arquivos', href: '/files', go: 'null' }] : [];
+  if (inside && (path.length || _fl.trash)) crumbs.push({ name: area?.name || 'Cliente', href: _flPath(_fl.area, null, false), go: `'${_fl.area}'`, drop: '' });
+  path.slice(0, -1).forEach(p => crumbs.push({ name: p.name, href: _flPath(_fl.area, p.id, false), go: `'${_fl.area}','${p.id}'`, drop: p.id }));
+  $('fl-crumbs').hidden = !inside;
+  $('fl-crumbs').innerHTML = crumbs.map(c => `<a href="${orgUrl(c.href)}" onclick="_flLink(event,${c.go})"${c.drop !== undefined ? ` data-fl-drop="${c.drop}"` : ''}${c.name ? ' translate="no"' : ''}>${esc(c.name || c.label)}</a>`).join('<i data-lucide="chevron-right" class="ic-xs"></i>');
+  const title = $('fl-title'), own = inside && !_fl.trash;
+  title.setAttribute('translate', own ? 'no' : 'yes');
+  title.textContent = !inside ? 'Arquivos' : _fl.trash ? 'Lixeira' : path.length ? path[path.length - 1].name : (area?.name || 'Cliente');
+  const t = d?.areas ? Object.values(d.areas).reduce((s, a) => ({ files: s.files + a.files, bytes: s.bytes + a.bytes }), { files: 0, bytes: 0 }) : null;
+  const team = _flTeam(), edit = _flEdit();
+  $('fl-sub').textContent = _fl.trash ? `O que está aqui sai de vez depois de ${_fl.trashDays} dias.`
+    : inside && !team ? (edit ? 'Compartilhada com você. Você pode ver e editar.' : 'Compartilhada com você. Você pode ver e baixar.')
+    : inside ? (d?.shared ? 'A equipe e as pessoas com quem a pasta foi compartilhada veem estes arquivos.' : 'Só a equipe vê estes arquivos.')
+    : me.isFreelancer ? 'As pastas que compartilharam com você.'
+    : t && t.files ? `${_flCount(t.files)} · ${_orgBytes(t.bytes)}` : 'As pastas de cada cliente e da equipe, num lugar só.';
+  $('fl-actions').hidden = !own || !d || !!d.error || !edit;
+  $('fl-share-btn').hidden = !team || !path.length || searching;
+  $('fl-share-btn').classList.toggle('is-on', !!d?.shared);
+  $('fl-trash-btn').hidden = !own || _fl.area[0] === 's';
+  $('fl-view').hidden = !own || searching;
+  $('fl-sort').hidden = !own || searching;
+  $('fl-search-wrap').hidden = _fl.trash || _fl.area?.[0] === 's' || (!inside && me.isFreelancer);
+  $('fl-search').placeholder = inside ? 'Buscar em todas as pastas daqui…' : 'Buscar cliente, pasta ou arquivo…';
+  $('fl-sort').value = _fl.sort;
+  $('fl-view').querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.view === _fl.view));
+
+  if (!d) host.innerHTML = `<div class="fl-grid fl-grid-areas">${'<div class="fl-tile fl-skel"></div>'.repeat(8)}</div>`;
+  else if (d.error) host.innerHTML = d.gone
+    ? emptyState('Esta pasta não existe mais', 'Ela pode ter sido excluída ou não estar mais compartilhada com você.', 'folder', { label: 'Voltar ao início', onclick: `openFiles(${!_fl.folder || _fl.area[0] === 's' ? '' : `'${_fl.area}'`})`, variant: 'ghost' })
+    : emptyState('Não foi possível abrir', d.error, 'alert-circle', { label: 'Tentar de novo', onclick: 'renderFiles()', variant: 'ghost' });
+  else if (searching) host.innerHTML = _flSearchHTML(d);
+  else if (!inside) host.innerHTML = _flHomeHTML(d);
+  else host.innerHTML = _flFolderHTML(d);
+  _flSync();
+  paintIcons($('page-files'));
+}
+const _flSection = (title, body, hint = '') => `<div class="us-section"><div class="us-section-head"><span class="us-section-title">${title}</span><span class="us-section-hint">${hint}</span></div>${body}</div>`;
+
+function _flAreaTiles(keys, totals) {
+  const list = keys.map(k => _flArea(k)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, LOCALE));
+  return !list.length ? '' : `<div class="fl-grid fl-grid-areas">${list.map(a => {
+    const t = totals?.[a.key];
+    return `<a class="fl-tile fl-folder" href="${orgUrl(_flPath(a.key, null, false))}" onclick="_flLink(event,'${a.key}')">${a.avatar}
+      <span class="fl-txt"><span class="fl-name" translate="no" title="${esc(a.name)}">${esc(a.name)}</span>${totals ? `<span class="fl-meta">${t && t.files ? `${_flCount(t.files)} · ${_orgBytes(t.bytes)}` : 'Vazio'}</span>` : ''}</span></a>`;
+  }).join('')}</div>`;
+}
+function _flHomeHTML(d) {
+  const keys = Object.keys(d.areas), cl = _flAreaTiles(keys.filter(k => k[0] === 'c'), d.areas), ws = _flAreaTiles(keys.filter(k => k[0] === 'w'), d.areas);
+  const mine = !d.shared?.length ? '' : `<div class="fl-grid fl-grid-areas">${d.shared.map(n => `<a class="fl-tile fl-folder" href="${orgUrl(_flPath('s:' + n.id, null, false))}" onclick="_flLink(event,'s:${n.id}')">${_flVisual(n, 'fl-ic')}
+      <span class="fl-txt"><span class="fl-name" translate="no" title="${esc(n.name)}">${esc(n.name)}</span><span class="fl-meta"><span>${n.role === 'edit' ? 'Pode editar' : 'Pode ver'}</span>${n.by ? ` · <span translate="no">${esc(n.by)}</span>` : ''}</span></span></a>`).join('')}</div>`;
+  const shared = mine && _flSection('Compartilhadas com você', mine);
+  if (me.isFreelancer) return shared || emptyState('Nada por aqui ainda', 'As pastas que compartilharem com você aparecem aqui.', 'folder');
+  if (!cl && !ws && !shared) return emptyState('Nenhum cliente ainda', 'Cada cliente das suas equipes ganha um espaço aqui.', 'folder');
+  return (cl ? _flSection('Clientes', cl) : '') + (ws ? _flSection('Equipes', ws, 'Arquivos internos, fora dos clientes.') : '') + shared;
+}
+
+function _flMenu(n) {
+  const i = `'${n.id}'`, edit = _flEdit();
+  return _usKebabMenu('fl-' + n.id, [
+    { icon: 'download', label: n.kind === 'file' ? 'Baixar' : 'Baixar em ZIP', onclick: `_flDownload([${i}])` },
+    _flTeam() && n.kind === 'folder' && { icon: 'user-plus', label: 'Compartilhar', onclick: `flShare(${i})` },
+    edit && { icon: 'pencil', label: 'Renomear', onclick: `flRename(${i})` },
+    edit && !_fl.q && { icon: 'folder-input', label: 'Mover', onclick: `flMove([${i}])` },
+    edit && n.kind === 'file' && { icon: 'history', label: 'Versões', onclick: `flVersions(${i})` },
+    edit && { icon: 'trash-2', label: 'Excluir', danger: true, onclick: `flTrash([${i}])` }
+  ].filter(Boolean));
+}
+const _flThumbs = new Set(['jpg', 'jpeg', 'png', 'webp']);
+const _flVideos = new Set('mp4 m4v mov webm mkv avi wmv mpg mpeg mts m2ts ts flv ogv 3gp'.split(' '));
+const _flPages = new Set('pdf doc docx docm dotx odt rtf xls xlsx xlsm ods ppt pptx pptm potx ppsx odp txt md markdown csv tsv log json xml yml yaml html htm css js mjs tsx jsx py php sql sh ini srt vtt'.split(' '));
+/* Vídeo e documento levam alguns segundos na 1ª vez: tenta de novo, cada vez
+   mais devagar, e desiste deixando o ícone do tipo. */
+function _flThumbRetry(img) {
+  const n = Number(img.dataset.try || 0) + 1;
+  if (!img.dataset.slow || n > 6) return img.remove();
+  img.dataset.try = n;
+  img.hidden = true;
+  setTimeout(() => { if (img.isConnected) img.src = img.src.replace(/&t=\d+$/, '') + '&t=' + n; }, 1500 * 2 ** (n - 1));
+}
+function _flVisual(n, cls) {
+  if (n.kind === 'folder') return `<span class="${cls} fl-ic-folder"><i data-lucide="folder"></i></span>`;
+  const v = attFileVisual({ name: n.name });
+  const ext = _flExt(n.name), video = _flVideos.has(ext), page = _flPages.has(ext);
+  const img = (video || page || _flThumbs.has(ext)) && n.size && !n.deletedAt ? `<img src="${_flUrl(n, 'thumb', '&w=480')}" alt="" loading="lazy" draggable="false" ${video || page ? 'data-slow="1" ' : ''}onload="this.hidden=false" onerror="_flThumbRetry(this)">` : '';
+  return `<span class="${cls} att-gal-thumb-icon ft-${v.tone}${page ? ' fl-page' : ''}"><i data-lucide="${v.icon}"></i>${img}${img && video ? '<span class="fl-play"><i data-lucide="play"></i></span>' : ''}</span>`;
+}
+/* O nome é um link de verdade: pasta abre em outra aba com Ctrl. */
+function _flName(n, area = _fl.area) {
+  if (n.deletedAt) return `<span class="fl-name" translate="no">${esc(n.name)}</span>`;
+  const go = n.kind === 'folder' ? `href="${orgUrl(_flPath(area, n.id, false))}" onclick="_flLink(event,'${area}','${n.id}')"` : `href="${_flUrl(n, 'content')}" target="_blank" rel="noopener" onclick="_flOpenFile(event,'${n.id}')"`;
+  return `<a class="fl-name fl-open" translate="no" title="${esc(n.name)}" ${go}>${esc(n.name)}</a>`;
+}
+const _flWho = (id) => (id && userById(id)?.name) || '';
+const _flWhen = (ms) => fmtRelativeTime(new Date(ms).toISOString());
+const _flTitle = (ms) => esc(fmtDateTime(new Date(ms).toISOString()));
+
+function _flFolderHTML(d) {
+  if (_fl.trash) return d.items.length ? _flTable(d.items, 'trash') : emptyState('A lixeira está vazia', `O que for excluído fica aqui por ${_fl.trashDays} dias.`, 'folder');
+  const items = d.items.slice().sort((a, b) => FL_SORTS[_fl.sort]?.(a, b) || FL_SORTS.name(a, b));
+  if (!items.length && !_flEdit()) return emptyState('Esta pasta está vazia', 'Quando alguém enviar arquivos, eles aparecem aqui.', 'folder');
+  if (!items.length) return emptyState('Esta pasta está vazia', 'Arraste arquivos ou pastas inteiras para cá.', 'folder', { label: 'Enviar arquivos', icon: 'upload', onclick: "$('fl-in-files').click()", variant: 'ghost' });
+  const dirs = items.filter(n => n.kind === 'folder'), files = items.filter(n => n.kind === 'file');
+  if (_fl.view === 'list') return _flTable([...dirs, ...files], 'list');
+  return (dirs.length ? _flSection('Pastas', `<div class="fl-grid fl-grid-areas">${dirs.map(n => `<div class="fl-tile fl-folder" ${_flDragAttrs(n)}>${_flCheck(n)}${_flVisual(n, 'fl-ic')}
+      <span class="fl-txt">${_flName(n)}<span class="fl-meta">${n.shared ? '<i data-lucide="users" class="ic-xs" aria-label="Compartilhada"></i> ' : ''}${n.children ? _flItems(n.children) : 'Vazia'}</span></span>${_flMenu(n)}</div>`).join('')}</div>`) : '')
+    + (files.length ? _flSection('Arquivos', `<div class="fl-grid">${files.map(n => `<div class="fl-tile fl-file" ${_flDragAttrs(n)}>${_flCheck(n)}${_flVisual(n, 'fl-thumb')}
+      <div class="fl-foot"><span class="fl-txt">${_flName(n)}<span class="fl-meta">${_orgBytes(n.size)} · <span title="${_flTitle(n.updatedAt)}">${_flWhen(n.updatedAt)}</span></span></span>${_flMenu(n)}</div></div>`).join('')}</div>`) : '');
+}
+const _flDragAttrs = (n) => !_flEdit() ? '' : `draggable="true" data-fl-id="${n.id}"${n.kind === 'folder' ? ` data-fl-drop="${n.id}"` : ''}`;
+function _flTable(items, mode) {
+  const trash = mode === 'trash', search = mode === 'search';
+  return `<div class="table-wrap mine-table-wrap mcard-wrap"><table class="mine-table-v2 mcard fl-table"><thead><tr>
+    <th>Nome</th>${search ? '<th>Onde está</th>' : ''}<th>Tamanho</th><th>${trash ? 'Excluído' : 'Alterado'}</th><th></th></tr></thead><tbody>${items.map(n => {
+    const at = trash ? n.deletedAt : n.updatedAt, who = _flWho(trash ? n.deletedBy : n.updatedBy), area = n.area || _fl.area;
+    return `<tr class="mrow" ${mode === 'list' ? _flDragAttrs(n) : ''}>
+      <td class="mcol-name"><div class="fl-row">${_flCheck(n)}${_flVisual(n, 'fl-ic')}${_flName(n, area)}${n.shared ? '<i data-lucide="users" class="ic-xs fl-shared" aria-label="Compartilhada"></i>' : ''}</div></td>
+      ${search ? `<td class="fl-where" translate="no">${esc([_fl.area && n.where.length ? '' : _flArea(area)?.name, ...n.where].filter(Boolean).join(' / '))}</td>` : ''}
+      <td class="fl-num${n.kind === 'file' || n.children ? '' : ' is-blank'}">${n.kind === 'file' ? _orgBytes(n.size) : n.children ? _flItems(n.children) : '—'}</td>
+      <td class="fl-num"><span title="${_flTitle(at)}">${_flWhen(at)}</span>${who ? ` · <span translate="no">${esc(who)}</span>` : ''}</td>
+      <td class="mc-act fl-act">${trash ? `<button type="button" class="btn btn-ghost btn-sm" onclick="flRestore(['${n.id}'])"><i data-lucide="rotate-ccw" class="ic-sm"></i> Restaurar</button>` : _flMenu(n)}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+function _flSearchHTML(d) {
+  const q = norm(_fl.q.trim()), items = d.search ? d.items : null; // antes da resposta, d ainda é a tela anterior
+  const areas = _fl.area ? '' : _flAreaTiles([...clients.filter(c => !c.deletedAt).map(c => 'c:' + c.id), ...workspaces.map(w => 'w:' + w.id)].filter(k => norm(_flArea(k)?.name).includes(q)));
+  if (!areas && !items) return '';
+  if (!areas && !items.length) return emptyState('Nada encontrado', 'Tente outra parte do nome.', 'search');
+  return (areas ? _flSection('Clientes e equipes', areas) : '') + (items?.length ? _flSection('Pastas e arquivos', _flTable(items, 'search'), d.more ? 'Mostrando só os 200 primeiros.' : '') : '');
+}
+function _flSearch(v) { _fl.q = v; clearTimeout(_fl.timer); _fl.timer = setTimeout(renderFiles, v.trim() ? 250 : 0); }
+function _flSetView(v) { _fl.view = v; localStorage.setItem('rw-files-view', v); _flPaint(); }
+function _flSetSort(v) { _fl.sort = v; localStorage.setItem('rw-files-sort', v); _flPaint(); }
+
+/* ── Abrir e baixar ── */
+const FL_PREVIEW = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'webm', 'mov', 'm4v', 'mkv', 'mp3', 'wav', 'ogg', 'm4a']);
+const FL_PREVIEW_DOC = new Set(['pdf', 'docx', 'pptx']); // abertos inteiros na memória: só até 100 MB
+function _flOpenFile(ev, id) {
+  if (_fl.sel.size) { ev.preventDefault(); return _flPick(ev, id); }
+  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button) return;
+  ev.preventDefault();
+  const n = _flById(id);
+  if (!n) return;
+  const ext = _flExt(n.name);
+  if (!FL_PREVIEW.has(ext) && !(FL_PREVIEW_DOC.has(ext) && n.size <= 100 * 1048576)) return _flDownload([id]);
+  const src = _flUrl(n, 'content');
+  openAttPreview(src, null, n.name, { dl: _flUrl(n, 'content', '&dl=1'), img: _flThumbs.has(ext) && n.size <= 80 * 1048576 ? _flUrl(n, 'thumb', '&w=2048') : src,
+    ...(_flVideos.has(ext) ? { poster: _flUrl(n, 'thumb', '&w=2048'), story: _flUrl(n, 'story') } : {}) });
+}
+/* Um arquivo baixa direto; pasta ou vários itens, num ZIP montado na hora. */
+async function _flDownload(ids) {
+  const n = ids.length === 1 && _flById(ids[0]);
+  let url;
+  if (n && n.kind === 'file') url = _flUrl(n, 'content', '&dl=1');
+  else {
+    try { url = `/api/files/zip/${(await api('/files/zip', 'POST', { ids })).code}?org=${encodeURIComponent(_orgId || me.org.id)}`; }
+    catch (e) { if (!e._apiSilent) toast(e.message, 'error'); return; }
+    toast('O ZIP está sendo baixado.');
+    _flClear();
+  }
+  const a = document.createElement('a');
+  a.href = url; a.download = '';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+/* ── Seleção ── marcar um item troca a barra de busca pela de ações. Com algo
+   marcado, tocar no item marca em vez de abrir; Shift marca o intervalo. */
+const _flCheck = (n) => `<input type="checkbox" class="fl-check" data-fl-pick="${n.id}" aria-label="Selecionar" title="Selecionar" onclick="_flPick(event,'${n.id}')">`;
+function _flPick(ev, id) {
+  ev.stopPropagation();
+  const on = !_fl.sel.has(id), order = [...document.querySelectorAll('#fl-list [data-fl-pick]')].map(e => e.dataset.flPick);
+  const a = order.indexOf(_fl.last), b = order.indexOf(id);
+  const ids = ev.shiftKey && a >= 0 ? order.slice(Math.min(a, b), Math.max(a, b) + 1) : [id];
+  ids.forEach(i => (on ? _fl.sel.add(i) : _fl.sel.delete(i)));
+  _fl.last = id;
+  _flSync();
+}
+function _flClear() { _fl.sel.clear(); _fl.last = null; _flSync(); }
+function _flPickAll() { (_fl.data?.items || []).forEach(n => _fl.sel.add(n.id)); _flSync(); }
+function _flSync() {
+  const items = (_fl.data?.items || []).filter(n => _fl.sel.has(n.id)), n = items.length;
+  _fl.sel = new Set(items.map(i => i.id)); // quem saiu da tela sai da seleção
+  document.querySelectorAll('#fl-list [data-fl-pick]').forEach(e => {
+    const on = _fl.sel.has(e.dataset.flPick);
+    e.checked = on;
+    e.closest('.fl-tile, tr').classList.toggle('is-picked', on);
+  });
+  $('page-files').classList.toggle('fl-picking', n > 0);
+  $('fl-bar-top').hidden = n > 0 || _fl.trash || (!_fl.area && me.isFreelancer);
+  $('fl-sel').hidden = !n;
+  if (!n) return;
+  $('fl-sel-count').textContent = `${n.toLocaleString(LOCALE)} ${n === 1 ? 'selecionado' : 'selecionados'}`;
+  $('fl-sel-size').textContent = items.every(i => i.kind === 'file') ? _orgBytes(items.reduce((s, i) => s + i.size, 0)) : '';
+  $('fl-sel-all').hidden = n === _fl.data.items.length;
+  $('fl-sel-dl').hidden = _fl.trash;
+  $('fl-sel-rm').hidden = _fl.trash || !_flEdit();
+  $('fl-sel-mv').hidden = _fl.trash || !_flEdit() || !!_fl.q.trim();
+  $('fl-sel-back').hidden = !_fl.trash;
+}
+document.addEventListener('keydown', ev => {
+  if (currentPage !== 'files' || document.querySelector('.modal-overlay.open, .att-preview-overlay.open, #cmdk.open')) return;
+  if (ev.key === 'Escape' && _fl.sel.size) return _flClear();
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a' && _fl.data?.items?.length && !ev.target.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')) { ev.preventDefault(); _flPickAll(); }
+});
+
+/* ── Mudanças ── */
+async function _flDo(path, method, body) {
+  try { await api(path, method, body); } catch (e) { if (!e._apiSilent) toast(e.message, 'error'); return false; }
+  renderFiles();
+  return true;
+}
+async function flNewFolder() {
+  const name = await showPrompt({ title: 'Nova pasta', placeholder: 'Nome da pasta', okLabel: 'Criar pasta' });
+  if (name) _flDo('/files/folders', 'POST', { area: _fl.area, parentId: _fl.folder, name });
+}
+async function flRename(id) {
+  const n = _flById(id);
+  if (!n) return;
+  const ext = n.kind === 'file' ? _flExt(n.name) : '';
+  const name = await showPrompt({ title: 'Renomear', defaultValue: ext ? n.name.slice(0, -ext.length - 1) : n.name, message: ext ? `A extensão .${ext} continua a mesma.` : '', okLabel: 'Renomear' });
+  const full = name && (ext ? `${name}.${n.name.slice(-ext.length)}` : name);
+  if (full && full !== n.name) _flDo('/files/nodes/' + id, 'PATCH', { name: full });
+}
+/* Uma ação para um ou vários itens. Devolve os que deram certo. */
+async function _flBatch(action, ids, extra) {
+  const done = [], failed = [];
+  try {
+    for (let i = 0; i < ids.length; i += 1000) {
+      const r = await api('/files/batch', 'POST', { action, area: _fl.area, ids: ids.slice(i, i + 1000), ...extra });
+      done.push(...r.done); failed.push(...r.failed);
+    }
+  } catch (e) { if (!e._apiSilent) toast(e.message, 'error'); }
+  if (failed.length) toast(failed.length === 1 ? failed[0].error : { title: `${failed.length} itens ficaram como estavam`, sub: failed[0].error }, 'error');
+  done.forEach(id => _fl.sel.delete(id));
+  _flSync();
+  if (done.length) renderFiles();
+  return done;
+}
+async function flTrash(ids) {
+  const n = _flById(ids[0]), many = ids.length > 1;
+  if (!n) return;
+  const what = many ? `<b>${_flItems(ids.length)}</b> vão para a lixeira. As pastas levam tudo o que têm dentro.`
+    : `<b translate="no">${esc(n.name)}</b> ${n.kind === 'folder' ? 'vai para a lixeira com tudo o que tem dentro.' : 'vai para a lixeira.'}`;
+  const ok = await showConfirm({ title: many ? 'Excluir itens' : n.kind === 'folder' ? 'Excluir pasta' : 'Excluir arquivo', message: `${what} Dá para restaurar por ${_fl.trashDays} dias.`, okLabel: 'Excluir', danger: true });
+  const done = ok ? await _flBatch('trash', ids) : [];
+  if (done.length) toast(done.length === 1 ? 'Foi para a lixeira.' : `${done.length} itens foram para a lixeira.`, 'success', { label: 'Desfazer', fn: () => flRestore(done) });
+}
+async function flRestore(ids) {
+  const done = await _flBatch('restore', ids);
+  if (done.length) toast(done.length === 1 ? 'Restaurado.' : `${done.length} itens restaurados.`);
+}
+async function _flMoveTo(ids, parentId) {
+  const from = _fl.folder;
+  ids = ids.filter(id => id !== parentId);
+  if (!ids.length || from === (parentId || null)) return false;
+  const done = await _flBatch('move', ids, { parentId: parentId || null });
+  if (done.length) toast(done.length === 1 ? 'Movido.' : `${done.length} itens movidos.`, 'success', { label: 'Desfazer', fn: () => _flBatch('move', done, { parentId: from }) });
+  return done.length > 0;
+}
+/* Janela comum de Mover e Versões. */
+function _flModal(title, sub, body, foot = '', isName = true) {
+  let m = $('fl-modal');
+  if (!m) {
+    m = document.createElement('div');
+    m.id = 'fl-modal'; m.className = 'modal-overlay'; m.dataset.noAutofocus = '1';
+    document.body.appendChild(m);
+  }
+  m.innerHTML = `<div class="modal modal-md"><div class="modal-header"><div class="modal-title">${title}</div><button class="modal-close" onclick="closeModal('fl-modal')" aria-label="Fechar"><i data-lucide="x" class="ic-sm"></i></button></div>
+    <div class="modal-body"><div class="fl-modal-sub"${isName ? ' translate="no"' : ''}>${esc(sub)}</div>${body}</div>${foot ? `<div class="modal-footer">${foot}</div>` : ''}</div>`;
+  openModal('fl-modal');
+  paintIcons(m);
+}
+
+/* ── Compartilhar ── pessoas de fora da equipe (ver ou editar) e o link público
+   (ver e baixar). Cada mudança vale na hora; a janela só mostra o que voltou. */
+const _flShareUrl = (token) => location.origin + '/shared/' + token;
+async function flShare(id) {
+  const n = _flById(id) || (_fl.data?.path || []).find(p => p.id === id);
+  if (!n) return;
+  let r;
+  try { r = await api(`/files/nodes/${id}/shares`); } catch (e) { return toast(e.message, 'error'); }
+  _fl.share = { id, name: n.name, r };
+  _flModal('Compartilhar', n.name, '<div id="fl-share"></div>');
+  _flSharePaint();
+}
+function _flSharePaint() {
+  const { r } = _fl.share, host = $('fl-share');
+  if (!host) return;
+  const has = new Set([...r.team, ...r.people.map(p => p.userId)]);
+  const more = (users || []).filter(u => u.active !== false && !has.has(u.id)).sort((a, b) => a.name.localeCompare(b.name, LOCALE));
+  const who = (id, right, sub = '') => { const u = userById(id); return !u ? '' : `<div class="fl-who">${avatarHTML(u)}<span class="fl-txt"><span class="fl-name" translate="no">${esc(u.name)}</span>${sub ? `<span class="fl-meta">${sub}</span>` : u.isFreelancer ? '<span class="fl-meta">Freelancer</span>' : ''}</span>${right}</div>`; };
+  const role = (x) => (x === 'edit' ? 'Pode editar' : 'Pode ver');
+  const above = r.above.filter(a => a.userId && !r.people.some(p => p.userId === a.userId)), linkUp = r.above.find(a => a.link);
+  const days = !r.link ? '' : !r.link.expiresAt ? 'Não vence' : r.link.expired ? 'Este link venceu. Escolha uma nova validade.' : `Vale até ${fmtDate(new Date(r.link.expiresAt).toISOString())}`;
+  host.innerHTML = `
+    <select class="filter-select fl-share-add" data-no-cdrop aria-label="Adicionar pessoa" onchange="_flShareDo('PUT', '/shares/' + this.value, { role: 'view' })"${more.length ? '' : ' disabled'}>
+      <option value="">${more.length ? 'Adicionar pessoa…' : 'Todas as pessoas já têm acesso'}</option>${more.map(u => `<option value="${u.id}" translate="no">${esc(u.name)}</option>`).join('')}</select>
+    <div class="fl-share-list">
+      <div class="fl-who"><span class="fl-ic"><i data-lucide="users"></i></span><span class="fl-txt"><span class="fl-name">Equipe</span><span class="fl-meta">${r.team.length === 1 ? '1 pessoa' : r.team.length + ' pessoas'}</span></span><span class="fl-meta">Acesso total</span></div>
+      ${r.people.map(p => who(p.userId, `<select class="filter-select" data-no-cdrop aria-label="Permissão" onchange="_flShareDo(this.value ? 'PUT' : 'DELETE', '/shares/${p.userId}', this.value ? { role: this.value } : undefined)">
+        <option value="view"${p.role === 'view' ? ' selected' : ''}>Pode ver</option><option value="edit"${p.role === 'edit' ? ' selected' : ''}>Pode editar</option><option value="">Remover acesso</option></select>`)).join('')}
+      ${above.map(a => who(a.userId, `<span class="fl-meta">${role(a.role)}</span>`, `Pela pasta ${esc(a.folder)}`)).join('')}
+    </div>
+    <div class="fl-share-link">
+      <div class="fl-who"><span class="fl-ic"><i data-lucide="${r.link ? 'globe' : 'lock'}"></i></span>
+        <span class="fl-txt"><span class="fl-name">${r.link ? 'Qualquer pessoa com o link' : 'Link desligado'}</span><span class="fl-meta">${r.link ? 'Abre sem login. Só vê e baixa.' : linkUp ? `Quem tem o link da pasta ${esc(linkUp.folder)} também vê esta.` : 'Só quem está na lista acima abre esta pasta.'}</span></span>
+        <label class="switch"><input type="checkbox" aria-label="Link público"${r.link ? ' checked' : ''} onchange="_flShareDo(this.checked ? 'PUT' : 'DELETE', '/link', this.checked ? { days: null } : undefined)"><span class="switch-track" aria-hidden="true"></span></label></div>
+      ${r.link ? `<div class="fl-share-row"><select class="filter-select" data-no-cdrop aria-label="Validade" onchange="_flShareDo('PUT', '/link', { days: Number(this.value) || null })"><option value="" selected hidden>${days}</option><option value="0">Não vence</option><option value="7">Vence em 7 dias</option><option value="30">Vence em 30 dias</option><option value="90">Vence em 90 dias</option></select>
+        <button type="button" class="btn btn-primary btn-sm" onclick="_flShareCopy()"${r.link.expired ? ' disabled' : ''}><i data-lucide="link" class="ic-sm"></i> Copiar link</button></div>` : ''}
+    </div>`;
+  paintIcons(host);
+}
+async function _flShareDo(method, path, body) {
+  try { _fl.share.r = await api(`/files/nodes/${_fl.share.id}${path}`, method, body); } catch (e) { if (!e._apiSilent) toast(e.message, 'error'); }
+  _flSharePaint();
+  renderFiles();
+}
+async function _flShareCopy() {
+  try { await navigator.clipboard.writeText(_flShareUrl(_fl.share.r.link.token)); toast('Link copiado.'); } catch { toast('Não foi possível copiar o link.', 'error'); }
+}
+async function flMove(ids) {
+  const n = _flById(ids[0]), moving = new Set(ids);
+  if (!n) return;
+  let r;
+  try { r = await api('/files/folders?area=' + _fl.area); } catch (e) { return toast(e.message, 'error'); }
+  const kids = new Map(), here = n.parentId || '';
+  _fl.moving = ids;
+  r.folders.filter(f => !moving.has(f.id)).sort(FL_SORTS.name).forEach(f => { const k = f.parentId || ''; if (!kids.has(k)) kids.set(k, []); kids.get(k).push(f); });
+  const row = (fid, name, depth, icon) => `<label class="fl-pick" style="--d:${depth}"><input type="radio" name="fl-dest" value="${fid}"${fid === here ? ' disabled' : ''} onchange="$('fl-move-ok').disabled=false"><i data-lucide="${icon}" class="ic-sm"></i><span class="fl-pick-name" translate="no">${esc(name)}</span>${fid === here ? '<span class="fl-meta">Está aqui</span>' : ''}</label>`;
+  const tree = (pid, depth) => (kids.get(pid) || []).map(f => row(f.id, f.name, depth, 'folder') + tree(f.id, depth + 1)).join('');
+  _flModal('Mover para', ids.length > 1 ? _flItems(ids.length) : n.name, `<div class="fl-picks">${row('', _flArea(_fl.area)?.name || '', 0, 'house')}${tree('', 1)}</div>`,
+    `<button class="btn btn-ghost" onclick="closeModal('fl-modal')">Cancelar</button><button class="btn btn-confirm" id="fl-move-ok" disabled onclick="_flMoveOk()">Mover</button>`, ids.length === 1);
+}
+async function _flMoveOk() {
+  const to = document.querySelector('input[name="fl-dest"]:checked');
+  if (to && await _flMoveTo(_fl.moving, to.value || null)) closeModal('fl-modal');
+}
+async function flVersions(id) {
+  const n = _flById(id);
+  if (!n) return;
+  let r;
+  try { r = await api(`/files/nodes/${id}/versions`); } catch (e) { return toast(e.message, 'error'); }
+  _flModal('Versões', n.name, `<div class="fl-vers">${r.items.map(v => `<div class="fl-ver"><span class="fl-ver-n">${v.n}</span>
+      <span class="fl-txt"><span>${v.n === r.current ? '<b>Versão atual</b>' : `Versão ${v.n}`}</span><span class="fl-meta">${_orgBytes(v.size)} · ${_flTitle(v.createdAt)}${_flWho(v.createdBy) ? ` · <span translate="no">${esc(_flWho(v.createdBy))}</span>` : ''}</span></span>
+      ${v.n === r.current ? '' : `<button type="button" class="btn btn-ghost btn-sm" onclick="_flUseVersion('${id}',${v.n})">Usar esta</button>`}
+      <a class="icon-btn" href="${_flUrl({ id, version: v.n }, 'content', '&dl=1')}" download title="Baixar" aria-label="Baixar"><i data-lucide="download" class="ic-sm"></i></a></div>`).join('')}</div>
+    <p class="fl-hint">Enviar um arquivo com o mesmo nome para a mesma pasta cria uma versão nova.</p>`);
+}
+async function _flUseVersion(id, v) {
+  if (!await _flDo(`/files/nodes/${id}/versions/${v}/restore`, 'POST', {})) return;
+  closeModal('fl-modal');
+  toast(`A versão ${v} voltou a ser a atual.`);
+}
+
+/* ── Arrastar: de fora para enviar, de dentro para mover ── */
+(() => {
+  const inPage = (ev) => currentPage === 'files' && _fl.area && !_fl.trash && _fl.data?.role && _flEdit() && ev.target.closest?.('#page-files');
+  const fromOs = (ev) => [...(ev.dataTransfer?.types || [])].includes('Files');
+  const clear = () => { document.querySelectorAll('.fl-over').forEach(e => e.classList.remove('fl-over')); $('page-files')?.classList.remove('fl-dragging'); };
+  document.addEventListener('dragstart', ev => {
+    const el = inPage(ev) && ev.target.closest('[data-fl-id]');
+    const id = el && el.dataset.flId;
+    _fl.drag = !el ? null : _fl.sel.has(id) ? [..._fl.sel] : [id]; // arrastar um dos marcados leva todos
+    if (el) { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setDragImage(el, 12, 12); }
+  });
+  document.addEventListener('dragover', ev => {
+    if (!inPage(ev) || !(fromOs(ev) || _fl.drag)) return;
+    const el = ev.target.closest('[data-fl-drop]'), ok = el && !_fl.drag?.includes(el.dataset.flDrop);
+    clear();
+    if (_fl.drag && !ok) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = _fl.drag ? 'move' : 'copy';
+    if (ok) el.classList.add('fl-over'); else $('page-files').classList.add('fl-dragging');
+  });
+  document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) clear(); });
+  document.addEventListener('dragend', () => { _fl.drag = null; clear(); });
+  document.addEventListener('drop', async ev => {
+    clear();
+    if (!inPage(ev)) return;
+    const el = ev.target.closest('[data-fl-drop]'), to = el ? el.dataset.flDrop || null : _fl.folder;
+    if (_fl.drag) { const ids = _fl.drag; _fl.drag = null; if (el) { ev.preventDefault(); _flMoveTo(ids, to); } return; }
+    if (!fromOs(ev)) return;
+    ev.preventDefault();
+    const area = _fl.area;
+    // webkitGetAsEntry só vale durante o evento: pega tudo antes do primeiro await.
+    const out = [], entries = [];
+    for (const i of ev.dataTransfer.items) {
+      if (i.kind !== 'file') continue;
+      const e = i.webkitGetAsEntry?.(), file = e ? null : i.getAsFile(); // alguns programas soltam só o arquivo
+      if (e) entries.push(e); else if (file) out.push({ file, path: [] });
+    }
+    const walk = async (e, path) => {
+      if (e.isFile) { out.push({ file: await new Promise((ok, no) => e.file(ok, no)), path }); return; }
+      const rd = e.createReader();
+      for (;;) {
+        const batch = await new Promise((ok, no) => rd.readEntries(ok, no));
+        if (!batch.length) break;
+        for (const k of batch) await walk(k, [...path, e.name]);
+      }
+    };
+    try { for (const e of entries) await walk(e, []); } catch { return toast('Não foi possível ler a pasta. Use o botão Enviar pasta.', 'error'); }
+    _flEnqueue(out, area, to);
+  });
+})();
+function _flPicked(input) {
+  const list = [...input.files].map(file => ({ file, path: (file.webkitRelativePath || '').split('/').slice(0, -1) }));
+  input.value = '';
+  _flEnqueue(list, _fl.area, _fl.folder);
+}
+
+/* ── Fila de envio ── */
+const _flUp = { items: [], open: true, n: 0, timer: null, reload: null };
+const FL_JUNK = /^(\.DS_Store|Thumbs\.db|desktop\.ini|\._.*|~\$.*)$/i;
+const _flResume = {
+  all() { try { return JSON.parse(localStorage.getItem('rw-files-up')) || {}; } catch { return {}; } },
+  get(k) { return this.all()[k]?.id; },
+  set(k, id) {
+    const m = this.all(), old = Date.now() - 7 * 864e5; // o servidor guarda um envio parado por 7 dias
+    for (const x of Object.keys(m)) if (m[x].t < old) delete m[x];
+    if (id) m[k] = { id, t: Date.now() }; else delete m[k];
+    try { localStorage.setItem('rw-files-up', JSON.stringify(m)); } catch {}
+  }
+};
+const _flBusy = () => _flUp.items.some(i => ['wait', 'up', 'check'].includes(i.status));
+function _flEnqueue(list, area, parentId) {
+  list = list.filter(x => !FL_JUNK.test(x.file.name) && !x.path.includes('__MACOSX'));
+  if (!list.length) return toast('Nenhum arquivo para enviar.', 'warn');
+  if (!_flBusy()) _flUp.items = _flUp.items.filter(i => i.status === 'err');
+  for (const { file, path } of list) {
+    _flUp.items.push({ id: ++_flUp.n, file, path, area, parentId, status: 'wait', sent: 0, prog: {}, xhr: new Set(),
+      key: [me.org.id, me.id, area, parentId || '', ...path, file.name, file.size, file.lastModified].join('|') });
+  }
+  _flUp.open = true;
+  _flPaintUp(); _flPump();
+}
+function _flPump() {
+  while (_flUp.items.filter(i => i.status === 'up' || i.status === 'check').length < 3) {
+    const it = _flUp.items.find(i => i.status === 'wait');
+    if (!it) break;
+    it.status = 'up';
+    _flRun(it).then(() => {
+      it.status = 'done'; it.sent = it.file.size;
+      it.file = { name: it.file.name, size: it.file.size };
+      clearTimeout(_flUp.reload);
+      _flUp.reload = setTimeout(() => { if (currentPage === 'files' && (!_fl.area || _fl.area === it.area)) renderFiles(); }, 400);
+    }, e => { if (it.status !== 'off') { it.status = 'err'; it.error = e.message || 'Não foi possível enviar.'; } })
+      .finally(() => { it.net = false; _flPaintUp(); _flPump(); });
+  }
+}
+/* Repete sozinho quando a internet cai ou o servidor reinicia (502–504, ou o
+   404 sem corpo do proxy); recusa de verdade (sem espaço, sem acesso) para na hora. */
+const _flIsNet = (e) => e._apiKind === 'network' || e._apiKind === 'ratelimit' || ([404, 502, 503, 504].includes(e.status) && !e.code && /^Erro \d/.test(e.message));
+async function _flTry(it, fn) {
+  for (let n = 0; ; n++) {
+    if (it.status === 'off') throw new Error('off');
+    try { const r = await fn(); it.net = false; return r; }
+    catch (e) {
+      if (it.status === 'off' || !_flIsNet(e)) throw e;
+      it.net = true; _flPaintUp();
+      await new Promise(r => setTimeout(r, Math.min(30000, 1500 * 2 ** Math.min(n, 5))));
+    }
+  }
+}
+async function _flRun(it) {
+  let u = null;
+  const saved = _flResume.get(it.key);
+  if (saved) {
+    u = await _flTry(it, () => api('/files/uploads/' + saved)).catch(e => { if (e.code === 'gone') return null; throw e; });
+    if (u && u.status === 'done') u = null; // já tinha terminado: o servidor reconhece conteúdo igual
+  }
+  if (!u) {
+    u = await _flTry(it, () => api('/files/uploads', 'POST', { name: it.file.name, size: it.file.size, area: it.area, parentId: it.parentId, path: it.path }));
+    _flResume.set(it.key, u.id);
+  }
+  it.upId = u.id;
+  if (it.status === 'off') { _flResume.set(it.key, null); api('/files/uploads/' + u.id, 'DELETE').catch(() => {}); throw new Error('off'); }
+  const got = new Set(u.received || []), size = (n) => Math.min(u.partSize, it.file.size - n * u.partSize);
+  let base = [...got].reduce((s, n) => s + size(n), 0);
+  const todo = [];
+  for (let n = 0; n < u.parts; n++) if (!got.has(n)) todo.push(n);
+  const count = () => { it.sent = base + Object.values(it.prog).reduce((a, b) => a + b, 0); _flPaintUp(); };
+  count();
+  const worker = async () => {
+    while (todo.length) {
+      const n = todo.shift(), blob = it.file.slice(n * u.partSize, n * u.partSize + size(n));
+      await _flTry(it, () => _flPut(it, u.id, n, blob, count));
+      delete it.prog[n]; base += size(n); count();
+    }
+  };
+  if (u.status === 'open') {
+    try { await Promise.all([worker(), worker(), worker()]); }
+    catch (e) { todo.length = 0; it.xhr.forEach(x => x.abort()); throw e; }
+  }
+  if (it.status !== 'off') it.status = 'check';
+  _flPaintUp();
+  for (;;) {
+    const r = await _flTry(it, () => api(`/files/uploads/${u.id}/finish`, 'POST', {})).catch(e => { if (e.code === 'lost' || e.code === 'gone') _flResume.set(it.key, null); throw e; });
+    if (r.status === 'done') break;
+  }
+  _flResume.set(it.key, null);
+}
+function _flPut(it, upId, n, blob, count) {
+  return new Promise((ok, no) => {
+    const x = new XMLHttpRequest();
+    const bad = (msg, o) => { it.xhr.delete(x); delete it.prog[n]; no(Object.assign(new Error(msg), o)); };
+    it.xhr.add(x);
+    x.open('PUT', `/api/files/uploads/${upId}/parts/${n}`);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (_orgId) x.setRequestHeader('X-Org-Id', _orgId);
+    x.upload.onprogress = e => { it.prog[n] = Math.min(e.loaded, blob.size); count(); };
+    x.onabort = () => bad('off');
+    x.onerror = async () => {
+      // Arquivo apagado ou alterado no computador dá o mesmo erro que internet caída.
+      try { await blob.slice(0, 1).arrayBuffer(); } catch { return bad('O arquivo mudou ou saiu do lugar no seu computador. Envie de novo.'); }
+      bad('Sem conexão', { _apiKind: 'network' });
+    };
+    x.onload = () => {
+      if (x.status < 300) { it.xhr.delete(x); return ok(); }
+      if (x.status === 401) forceLogout();
+      let d = {};
+      try { d = JSON.parse(x.responseText); } catch {}
+      bad(d.error || `Erro ${x.status}`, { status: x.status, code: d.code });
+    };
+    x.send(blob);
+  });
+}
+function _flCancel(id) {
+  const it = _flUp.items.find(i => i.id === id);
+  if (!it) return;
+  it.status = 'off';
+  it.xhr.forEach(x => x.abort());
+  if (it.upId) api('/files/uploads/' + it.upId, 'DELETE').catch(() => {});
+  _flResume.set(it.key, null);
+  _flUp.items = _flUp.items.filter(i => i !== it);
+  _flPaintUp(); _flPump();
+}
+function _flRetry(id) {
+  const it = _flUp.items.find(i => i.id === id);
+  if (it) { Object.assign(it, { status: 'wait', error: null, sent: 0, prog: {} }); _flPaintUp(); _flPump(); }
+}
+async function _flCloseUp() {
+  if (_flBusy()) {
+    if (!await showConfirm({ title: 'Cancelar os envios', message: 'O que ainda não terminou de subir será descartado.', okLabel: 'Cancelar envios', cancelLabel: 'Continuar enviando', danger: true })) return;
+    const left = _flUp.items.filter(i => i.status !== 'done');
+    left.forEach(i => { if (i.status === 'wait') i.status = 'off'; }); // senão a fila puxa o próximo a cada cancelamento
+    left.forEach(i => _flCancel(i.id));
+  }
+  _flUp.items = []; _flPaintUp();
+}
+// setTimeout e não rAF: a fila segue com a aba escondida.
+function _flPaintUp() { if (!_flUp.timer) _flUp.timer = setTimeout(() => { _flUp.timer = null; _flDrawUp(); }, 120); }
+function _flDrawUp() {
+  let p = $('fl-up');
+  const all = _flUp.items;
+  if (!all.length) { p?.remove(); return; }
+  if (!p) {
+    p = document.createElement('section');
+    p.id = 'fl-up'; p.className = 'fl-up'; p.setAttribute('aria-label', 'Envios');
+    p.innerHTML = `<div class="fl-up-head"><div class="fl-txt"><b id="fl-up-title" aria-live="polite"></b><span class="fl-meta" id="fl-up-sub"></span></div>
+      <button type="button" class="icon-btn" id="fl-up-toggle" onclick="_flUp.open=!_flUp.open;_flPaintUp()" title="Mostrar ou esconder a lista" aria-label="Mostrar ou esconder a lista"><i data-lucide="chevron-down" class="ic-sm"></i></button>
+      <button type="button" class="icon-btn" onclick="_flCloseUp()" title="Fechar" aria-label="Fechar"><i data-lucide="x" class="ic-sm"></i></button></div>
+      <div class="fl-bar" id="fl-up-bar"><span></span></div><div class="fl-up-list" id="fl-up-list"></div>`;
+    document.body.appendChild(p);
+    paintIcons(p);
+  }
+  const by = (s) => all.filter(i => i.status === s).length, done = by('done'), err = by('err'), busy = _flBusy();
+  const live = all.filter(i => i.status !== 'err'), total = live.reduce((s, i) => s + i.file.size, 0), sent = live.reduce((s, i) => s + i.sent, 0);
+  $('fl-up-title').textContent = busy ? (all.some(i => i.net) ? 'Sem conexão, continua quando voltar' : `Enviando ${Math.min(done + err + 1, all.length)} de ${all.length}`)
+    : err ? `${err} ${err === 1 ? 'arquivo não foi enviado' : 'arquivos não foram enviados'}` : `${done} ${done === 1 ? 'arquivo enviado' : 'arquivos enviados'}`;
+  $('fl-up-sub').textContent = busy ? `${_orgBytes(sent)} / ${_orgBytes(total)}` : '';
+  $('fl-up-bar').hidden = !busy;
+  $('fl-up-bar').firstElementChild.style.transform = `scaleX(${total ? sent / total : 0})`;
+  p.classList.toggle('is-closed', !_flUp.open);
+  if (!_flUp.open) return;
+  const order = { err: 0, check: 1, up: 1, wait: 2, done: 3 };
+  const rows = all.slice().sort((a, b) => order[a.status] - order[b.status] || a.id - b.id).slice(0, 60);
+  const list = $('fl-up-list'), want = rows.map(i => i.id + i.status).join() + all.length;
+  // Só as mudanças de situação refazem a lista; o progresso mexe só no texto.
+  if (list.dataset.sig !== want) {
+    list.dataset.sig = want;
+    list.innerHTML = rows.map(i => `<div class="fl-up-row is-${i.status}" data-up="${i.id}"><i data-lucide="${{ done: 'check', err: 'alert-circle' }[i.status] || attFileVisual({ name: i.file.name }).icon}" class="ic-sm"></i>
+      <span class="fl-txt"><span class="fl-name" translate="no" title="${esc([...i.path, i.file.name].join('/'))}">${esc(i.file.name)}</span><span class="fl-meta"></span></span>
+      ${i.status === 'err' ? `<button type="button" class="btn btn-ghost btn-sm" onclick="_flRetry(${i.id})">Tentar de novo</button>` : ''}
+      ${i.status === 'done' ? '' : `<button type="button" class="icon-btn" onclick="_flCancel(${i.id})" aria-label="Cancelar" title="Cancelar"><i data-lucide="x" class="ic-sm"></i></button>`}</div>`).join('')
+      + (all.length > rows.length ? `<div class="fl-up-more">Mais ${all.length - rows.length} na fila</div>` : '');
+    paintIcons(list);
+  }
+  rows.forEach(i => {
+    const m = list.querySelector(`[data-up="${i.id}"] .fl-meta`);
+    const txt = i.status === 'err' ? i.error : i.status === 'check' ? 'Conferindo…' : i.status === 'wait' ? 'Na fila' : i.status === 'done' ? _orgBytes(i.file.size) : `${Math.floor(i.sent / Math.max(1, i.file.size) * 100)}% · ${_orgBytes(i.file.size)}`;
+    if (m && m.textContent !== txt) m.textContent = txt;
+  });
+}
+window.addEventListener('beforeunload', ev => { if (_flBusy()) { ev.preventDefault(); ev.returnValue = ''; } });
+
 /* ─── PROTÓTIPOS (/prototypes) ───
    Sites estáticos pra aprovação: a pessoa sobe a pasta do site (ou um .zip),
    o reWork serve em /p/<token> e o link externo vale por até
@@ -10797,6 +11485,7 @@ const NAV_CATALOG = [
   { page: 'gallery', label: 'Galeria', icon: 'images', sec: 'content', cls: 'freelancer-hide', desc: 'Imagens e arquivos das demandas, por cliente.' },
   { page: 'kb', label: 'Base de conhecimento', icon: 'book-open', sec: 'content', cls: 'freelancer-hide', desc: 'Artigos e processos da equipe.' },
   { page: 'prototypes', label: 'Protótipos', icon: 'app-window', sec: 'content', cls: 'freelancer-hide', desc: 'Sites para o cliente aprovar por um link.' },
+  { page: 'files', label: 'Arquivos', icon: 'folder', sec: 'content', cls: '', desc: 'Pastas e arquivos de cada cliente e da equipe.' },
   { page: 'flows', label: 'Fluxos de Demanda', icon: 'workflow', sec: 'ops', cls: 'freelancer-hide', desc: 'Etapas, responsáveis e prazos de cada tipo de demanda.' },
   { page: 'forms', label: 'Formulários', icon: 'clipboard-list', sec: 'ops', cls: 'freelancer-hide', desc: 'Formulários de pedido e as respostas recebidas.' },
   { page: 'templates', label: 'Templates', icon: 'files', sec: 'ops', cls: 'freelancer-hide', desc: 'Modelos prontos para abrir demandas mais rápido.' },
@@ -10809,7 +11498,7 @@ const NAV_CATALOG = [
   { page: 'trash', label: 'Lixeira', icon: 'trash-2', sec: 'admin', cls: 'admin-only', desc: 'Itens apagados, para restaurar.' },
   { page: 'devtools', label: 'Dev Tools', icon: 'code-xml', sec: 'admin', cls: 'admin-only full-admin-only', desc: 'Rotas ocultas e atalhos técnicos.' },
 ];
-const NAV_DEFAULT = ['dashboard', 'mine', 'list', 'agenda', 'clients', 'dashboards', 'analytics', 'performance', 'org', 'gallery', 'kb'];
+const NAV_DEFAULT = ['dashboard', 'mine', 'list', 'agenda', 'clients', 'dashboards', 'analytics', 'performance', 'org', 'files', 'gallery', 'kb'];
 const NAV_DOCS = { page: 'help', label: 'Documentação', icon: 'circle-help', cls: 'freelancer-hide' };
 // Páginas sem item próprio que "pertencem" a outro item.
 const SB_PARENT = { projects: 'clients', clientsModels: 'flows' };
@@ -10817,6 +11506,7 @@ const _navItem = page => NAV_CATALOG.find(it => it.page === page);
 // Mesma regra das classes de permissão no body (renderSidebarUser).
 function _navAllowed(it) {
   if (!me) return true;
+  if (it.page === 'files' && !(me.org && me.org.files)) return false; // módulo ligado por organização
   const c = (it.cls || '').split(' ');
   const staff = me.isAdmin || me.isModerator;
   if (me.isFreelancer && !staff && (c.includes('freelancer-hide') || c.includes('admin-only'))) return false;
@@ -11221,11 +11911,11 @@ function initTabIndicators() {
 function goPage(page) {
   hideTooltip();
   if (typeof hideDemandPeek === 'function') hideDemandPeek();
-  // Freelancer só navega em Minhas Demandas, no próprio perfil e no detalhe
-  // de uma demanda. Qualquer outra URL cai em 'mine' — evita telas quebradas
+  // Freelancer só navega em Minhas Demandas, no próprio perfil, nas pastas
+  // compartilhadas com ele e no detalhe de uma demanda. Qualquer outra URL cai em 'mine' — evita telas quebradas
   // por dados filtrados (clientes/projetos/fluxos vêm reduzidos do backend).
   if (me?.isFreelancer) {
-    const FREE_ALLOWED = new Set(['mine', 'profile', 'person', 'notifications', 'demand-detail', 'support', 'supportNew', 'supportTicket']);
+    const FREE_ALLOWED = new Set(['mine', 'profile', 'person', 'notifications', 'demand-detail', 'support', 'supportNew', 'supportTicket', ...(me.org?.files ? ['files'] : [])]);
     if (!FREE_ALLOWED.has(page)) page = 'mine';
   }
   // Sair da página de Fluxos zera a subview de cliente. Ficar nela (ou entrar
@@ -11233,6 +11923,8 @@ function goPage(page) {
   // usuário de volta pro grid (o estado é restaurado por renderCurrent).
   if (page !== 'flows') currentClientView = null;
   const prevPage = currentPage;
+  // Clicar em Arquivos no menu estando dentro de uma pasta volta para o início.
+  if (page === 'files' && prevPage === 'files' && !_routerSilent) Object.assign(_fl, { area: null, folder: null, trash: false });
   currentPage = page;
   if (prevPage !== page && (page === 'profile' || page === 'help' || _navItem(page))) cmdkTrack('pg:' + page);
   // Cada entrada na página força um restoreFilters na próxima render.
@@ -11806,6 +12498,7 @@ function renderCurrent() {
     case 'supportNew': renderSupportNew(); break;
     case 'supportTicket': renderSupportTicket(); break;
     case 'prototypes': renderPrototypes(); break;
+    case 'files':      renderFiles(); break;
     case 'users':      renderUsers(); break;
     case 'trash':      renderTrash(); break;
     case 'notifications': renderNotificationsPage(); break;
@@ -23534,6 +24227,9 @@ function _pushGalleryItemUrl(a) {
     history.pushState(null, '', target);
   }
 }
+/* O reprodutor (player.js) também é usado na pasta aberta por link. */
+const _loadPlayer = () => _loadScript('/js/player.js' + (new URL(document.querySelector('script[src*="/js/app.js"]').src).search));
+
 function openAttPreview(src, type, name, opts) {
   if (!src) return;
   opts = opts || {};
@@ -23559,7 +24255,7 @@ function openAttPreview(src, type, name, opts) {
     // O corpo ocupa a tela toda — fecha em qualquer clique que não caia no
     // conteúdo em si (mídia, página, slide, cabeçalho ou aviso de erro).
     el.addEventListener('click', ev => {
-      if (ev.target.closest('.att-preview-head, img, video, audio, canvas, .att-preview-pdf-page, .kastor-pptx-slide-wrap, .docx-wrapper > section, .att-preview-unsupported, .att-preview-spinner, .att-preview-loading-label')) return;
+      if (ev.target.closest('.att-preview-head, .rwp, img, video, audio, canvas, .att-preview-pdf-page, .kastor-pptx-slide-wrap, .docx-wrapper > section, .att-preview-unsupported, .att-preview-spinner, .att-preview-loading-label')) return;
       closeAttPreview();
     });
     document.body.appendChild(el);
@@ -23572,7 +24268,7 @@ function openAttPreview(src, type, name, opts) {
   if (kind === 'other') kind = attKindFromName(name);
   // URL de download força attachment header + nome original (via ?dl=1).
   // `src` continua sendo usado no preview inline (não força download).
-  const dlSrc = esc(attDownloadUrl(src, name));
+  const dlSrc = esc(opts.dl || attDownloadUrl(src, name));
   const dlAttrs = attDownloadAttrs(src, name);
   const ticket = { aborted: false };
   if (_attPreviewTicket) _attPreviewTicket.aborted = true;
@@ -23599,9 +24295,18 @@ function openAttPreview(src, type, name, opts) {
     <div class="att-preview-loading-label">Preparando visualização…</div>
   </div>`;
   if (kind === 'image') {
-    el.innerHTML = header + `<div class="att-preview-body" id="att-preview-body"><img src="${esc(attThumbUrl(src, 2048))}" alt="${esc(name)}" class="att-preview-image" data-zoom-target="1"></div>`;
+    el.innerHTML = header + `<div class="att-preview-body" id="att-preview-body"><img src="${esc(opts.img || attThumbUrl(src, 2048))}" alt="${esc(name)}" class="att-preview-image" data-zoom-target="1"></div>`;
   } else if (kind === 'video') {
-    el.innerHTML = header + `<div class="att-preview-body"><video src="${src}" controls class="att-preview-video"></video></div>`;
+    el.innerHTML = header + '<div class="att-preview-body att-preview-player"></div>';
+    const box = el.querySelector('.att-preview-body');
+    _loadPlayer().then(() => !ticket.aborted && rwPlayer(box, src, { poster: opts.poster, story: opts.story, onError: () => {
+      if (ticket.aborted) return;
+      box.innerHTML = `<div class="att-preview-unsupported"><i data-lucide="${attIcon(kind)}" class="ic-lg"></i>
+        <div class="att-preview-unsupported-title" translate="no">${esc(name || 'Arquivo')}</div>
+        <div class="att-preview-unsupported-sub">O navegador não consegue tocar este formato de vídeo. Baixe para assistir no seu computador.</div>
+        <a class="btn btn-primary" href="${dlSrc}" ${dlAttrs}><i data-lucide="download" class="ic-sm"></i> Baixar arquivo</a></div>`;
+      paintIcons(box);
+    } })).catch(() => toast('Não foi possível abrir o reprodutor.', 'error'));
   } else if (kind === 'audio') {
     el.innerHTML = header + `<div class="att-preview-body"><audio src="${src}" controls class="att-preview-audio"></audio></div>`;
   } else if (kind === 'pdf' || kind === 'doc' || kind === 'ppt') {
@@ -36590,6 +37295,8 @@ function notifMessage(n) {
       return `<strong>Apontamento pendente</strong><div class="notif-comment">${esc(n.commentText || '')}</div>`;
     case 'invite_accepted':
       return `<strong>${esc(from ? from.name : (n.demandName || 'Alguém'))}</strong> aceitou o convite e entrou no reWork`;
+    case 'folder_shared':
+      return `<strong>${esc(fromName)}</strong> compartilhou a pasta <strong>${esc(n.demandName)}</strong> com você`;
     case 'doc_approved':
       return `<strong>${esc(n.fromName || 'O cliente')}</strong> aprovou o documento <strong>${esc(n.docTitle || n.demandName)}</strong>` +
         (n.commentText ? `<div class="notif-comment">${esc(n.commentText)}</div>` : '');
@@ -36693,6 +37400,7 @@ async function openNotif(notifId, demandId) {
     window.open('/hub/docs/' + encodeURIComponent(n.docId), '_blank', 'noopener');
     return;
   }
+  if (n && n.folderId) return openFiles('s:' + n.folderId);
   if (n && n.type === 'support_reply') {
     openSupportTicket(n.ticketNumber);
     return;

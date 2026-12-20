@@ -1,5 +1,18 @@
 [
   {
+    "id": "2026-12-20-reprodutor-de-video",
+    "date": "2026-12-20",
+    "title": "Um reprodutor de vídeo novo",
+    "highlights": [
+      "Ao abrir a prévia de um vídeo anexado, ele toca num reprodutor do próprio reWork, com os controles sempre no mesmo lugar.",
+      "Em Configurações, dentro do reprodutor, dá para mudar a velocidade e ligar a opção Repetir.",
+      "Também dá para ver em tela cheia ou deixar o vídeo numa janelinha enquanto você trabalha.",
+      "Use o teclado: espaço pausa, as setas esquerda e direita voltam ou avançam, M desativa o som e F abre a tela cheia.",
+      "No celular, toque duas vezes nas laterais do vídeo para voltar ou avançar 10 segundos.",
+      "Se o navegador não conseguir tocar o formato do vídeo, aparece o botão para baixar."
+    ]
+  },
+  {
     "id": "2026-12-20-atualizacao-de-seguranca",
     "date": "2026-12-20",
     "title": "Atualização de segurança",

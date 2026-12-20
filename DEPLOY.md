@@ -250,6 +250,33 @@ docker run --rm -v kastor_kastor_backups:/backups alpine \
 
 ⚠️ **Backup local não é backup de verdade contra desastre** (fogo, roubo, deleção acidental do volume). Depois, plugar um `rclone` no cron do host empurrando `kastor_backups` pra Google Drive/S3 fecha o buraco.
 
+### reWork Arquivos
+
+Módulo desligado por padrão. O conteúdo fica no servidor e cada arquivo é copiado para fora dele logo que chega.
+
+1. **Pasta:** crie `/srv/rework-arquivos` num disco ou partição separada do sistema, descomente a linha do volume no `docker-compose.yml` e defina `FILES_DIR=/app/files`. O envio é recusado quando sobram menos de 20 GB no disco (`FILES_MIN_FREE_GB`).
+2. **Cópia fora do servidor**, uma das duas:
+   - Backblaze B2: crie um bucket **privado** e uma chave restrita a ele. Defina `FILES_BACKUP=s3`, `FILES_S3_ENDPOINT` (com `https://`), `FILES_S3_REGION`, `FILES_S3_BUCKET`, `FILES_S3_KEY_ID` e `FILES_S3_SECRET`.
+   - NAS ou outro servidor montado na máquina: `FILES_BACKUP=dir` e `FILES_BACKUP_DIR`.
+   - Sem cópia por enquanto: `FILES_BACKUP=off`. Arquivo apagado ou corrompido **não tem volta**, e RAID não cobre isso. Ao trocar para `s3` ou `dir`, tudo o que já foi enviado é copiado sozinho.
+3. **Teste a cópia** (se houver) dentro do container: `node scripts/files.js test-backup`.
+4. **Ligue** com `FILES_ORGS=<id da organização>`. Com `FILES_BACKUP` vazio, o envio continua recusado.
+
+Miniaturas de vídeo usam o `ffmpeg` e as de Word, Excel e PowerPoint usam o LibreOffice. Os dois já vêm na imagem Docker; fora dela, instale-os ou aponte `FFMPEG_PATH` e `FFPROBE_PATH`. Sem eles, a tela mostra o ícone do tipo.
+
+Pastas podem ser abertas por link em `/shared/<código>`, sem login. Se houver um proxy na frente, essa página e `/api/share/` precisam estar liberadas.
+
+Manutenção, também dentro do container:
+
+| Comando | O que faz |
+|---|---|
+| `node scripts/files.js status` | Quanto há guardado e o que falta copiar |
+| `node scripts/files.js drill 20` | Baixa 20 arquivos da cópia e confere, sem mexer nos originais |
+| `node scripts/files.js verify` | Relê tudo do disco e aponta o que sumiu ou corrompeu |
+| `node scripts/files.js verify --restore` | Idem, e conserta pela cópia |
+
+⚠️ O backup do banco também precisa sair do servidor: ele guarda a lista dos arquivos. Hoje os dumps ficam só no volume `kastor_backups`, na mesma máquina.
+
 ### Uploads e auth.enc (volume Docker)
 
 ```bash

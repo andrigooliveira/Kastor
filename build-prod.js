@@ -22,6 +22,8 @@ const path = require('path');
 
 const targets = [
   { src: 'public/js/app.js',   loader: 'js'  },
+  { src: 'public/js/player.js', loader: 'js' },
+  { src: 'public/js/shared.js', loader: 'js' },
   { src: 'public/css/style.css', loader: 'css' },
 ];
 
@@ -73,6 +75,9 @@ function rewriteCacheBusters(buildSha) {
     const next = orig.replace(/(\/js\/i18n\.js\?v=)[a-zA-Z0-9._-]+/g, `$1${version}`);
     if (next !== orig) { fs.writeFileSync(pagePath, next); console.log(`  ✓ public/${page}: i18n.js → ?v=${version}`); }
   }
+  // shared.html (pasta aberta por link): todos os assets seguem o deploy.
+  const sharedPath = path.join(__dirname, 'public/shared.html');
+  fs.writeFileSync(sharedPath, fs.readFileSync(sharedPath, 'utf8').replace(/\?v=[a-zA-Z0-9._-]+/g, `?v=${version}`));
   // sw.js — const SW_VERSION = '...';
   const swPath = path.join(__dirname, 'public/sw.js');
   const swOrig = fs.readFileSync(swPath, 'utf8');

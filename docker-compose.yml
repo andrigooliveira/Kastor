@@ -133,12 +133,29 @@ services:
       # (POST /api/console/recover). Deixe vazio quando não estiver usando.
       CONSOLE_RECOVERY_TOKEN: ${CONSOLE_RECOVERY_TOKEN:-}
 
+      # ── reWork Arquivos (desligado enquanto FILES_ORGS estiver vazia) ──
+      # Passo a passo em DEPLOY.md → "reWork Arquivos".
+      FILES_ORGS: ${FILES_ORGS:-}
+      FILES_DIR: ${FILES_DIR:-}
+      FILES_MIN_FREE_GB: ${FILES_MIN_FREE_GB:-}
+      FILES_BACKUP: ${FILES_BACKUP:-}
+      FILES_BACKUP_DIR: ${FILES_BACKUP_DIR:-}
+      FILES_S3_ENDPOINT: ${FILES_S3_ENDPOINT:-}
+      FILES_S3_REGION: ${FILES_S3_REGION:-}
+      FILES_S3_BUCKET: ${FILES_S3_BUCKET:-}
+      FILES_S3_KEY_ID: ${FILES_S3_KEY_ID:-}
+      FILES_S3_SECRET: ${FILES_S3_SECRET:-}
+      FILES_S3_PREFIX: ${FILES_S3_PREFIX:-}
+
     volumes:
       # Volume nomeado — sobrevive a rebuilds/updates. Contém uploads dos
       # usuários e secret.bin (criptografia local do auth). BACKUP DISSO
       # continua importante, mas o CRÍTICO agora é o backup do Postgres.
       # No Swarm, o volume fica no nó fixado pela placement constraint acima.
       - kastor_data:/app/data
+      # reWork Arquivos em disco separado: crie a pasta no servidor ANTES de
+      # descomentar (sem ela o Swarm não sobe o serviço) e use FILES_DIR=/app/files.
+      # - /srv/rework-arquivos:/app/files
 
     logging:
       driver: json-file

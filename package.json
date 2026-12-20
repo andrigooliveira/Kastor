@@ -12,11 +12,12 @@
     "build:writer:dev": "node scripts/build-writer.js --dev",
     "build:slides": "node scripts/build-slides.js",
     "build:prod": "node scripts/build-writer.js && node scripts/build-slides.js && node build-prod.js",
-    "test": "node --test tests/smoke.test.js tests/schedule-permissions.test.js tests/prototypes.test.js tests/design-tokens.test.js tests/figma.test.js tests/security.test.js",
+    "test": "node --test tests/smoke.test.js tests/schedule-permissions.test.js tests/prototypes.test.js tests/design-tokens.test.js tests/figma.test.js tests/security.test.js tests/files.test.js",
     "design:check": "node scripts/design-tokens.js",
     "notes:pending": "node scripts/release-notes-pending.js"
   },
   "dependencies": {
+    "@hyzyla/pdfium": "^3.0.1",
     "@simplewebauthn/server": "^13.3.2",
     "@tiptap/core": "^3.31.3",
     "@tiptap/extension-code-block-lowlight": "^3.31.3",
