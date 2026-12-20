@@ -4,12 +4,14 @@
    Envio em partes com retomada, conteúdo guardado no servidor e cópia de
    segurança fora dele. Pastas, versões, lixeira e download: files-tree.js.
 
-   Desligado por padrão. Para ligar numa organização:
+   Desligado por padrão. Liga por organização no console (Organizações › abrir
+   a organização › reWork Arquivos), sem variável nenhuma, ou pelo ambiente:
      FILES_ORGS=org_xxx[,org_yyy]   quem enxerga o módulo
      FILES_BACKUP=s3|dir            destino da cópia (files-backup.js)
    Sem destino de cópia o envio é recusado: o reWork seria a única cópia.
-   FILES_BACKUP=off aceita esse risco de propósito. Ao configurar um destino
-   depois, tudo o que já foi enviado é copiado sozinho.
+   Confirmar isso no console, ou FILES_BACKUP=off, aceita esse risco de
+   propósito. Ao configurar um destino depois, tudo o que já foi enviado é
+   copiado sozinho.
      FILES_DIR            onde guardar (padrão: DATA_DIR/files)
      FILES_MIN_FREE_GB    folga mínima no disco (padrão: 20)
 
@@ -82,7 +84,8 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
     if (!orgId) usage.clear();
     for (const r of rows) usage.set(r.org_id, { bytes: Number(r.bytes), files: Number(r.files) });
   }
-  async function init() { await pool.query(SCHEMA); await tree.init(); await refreshUsage(); }
+  let ready = false;
+  async function init() { await storage.prepare(); await pool.query(SCHEMA); await tree.init(); await refreshUsage(); ready = true; }
   const orgUsage = (orgId) => usage.get(orgId) || { bytes: 0, files: 0 };
 
   /* ── Envio ── */
@@ -265,6 +268,7 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
 
   /* ── Exclusão definitiva da organização ── */
   async function purgeOrg(orgId) {
+    if (!ready) return; // nunca foi ligado: não há tabela nem arquivo
     const ups = await q('DELETE FROM file_uploads WHERE org_id = $1 RETURNING id', [orgId]);
     for (const u of ups) { await stopWriters(u.id); if (jobs.has(u.id)) await jobs.get(u.id).catch(() => {}); }
     await tree.purgeOrg(orgId);
@@ -306,7 +310,7 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
   }
 
   return {
-    storage, tree, target, init, cleanUp, orgUsage, pendingBytes, partCount, startUpload, getUpload, receivedParts, putPart, finishUpload, cancelUpload,
+    storage, tree, target, minFreeBytes, init, cleanUp, orgUsage, pendingBytes, partCount, startUpload, getUpload, receivedParts, putPart, finishUpload, cancelUpload,
     dropStaleUploads, backupPending, restoreBlob, verify, drill, status, purgeOrg, tick
   };
 }
@@ -322,10 +326,11 @@ function optionsFromEnv(env, dataDir) {
 }
 const orgsFromEnv = (env) => new Set(String(env.FILES_ORGS || '').split(',').map(s => s.trim()).filter(Boolean));
 
-/* Rotas. Com nenhuma organização ligada não cria pasta, tabela nem rotina. */
+/* Rotas. Ficam montadas, mas pasta, tabela e rotina só nascem no start(): com
+   nenhuma organização ligada, tudo responde 404. `orgs` precisa de has(id) e size. */
 function setupFiles(app, deps) {
   const { orgs, requireAuth, storageLimitError, allowNoBackup } = deps;
-  if (!orgs.size) return null;
+  const noBackupOk = (orgId) => (typeof allowNoBackup === 'function' ? allowNoBackup(orgId) : !!allowNoBackup);
   const files = createFiles(deps);
   const thumbs = files.thumbs = createThumbs({ storage: files.storage, imageThumb: deps.makeThumb, findSoffice: deps.findSoffice, log: deps.log });
 
@@ -340,6 +345,8 @@ function setupFiles(app, deps) {
       res.status(500).json({ error: 'Não foi possível concluir. Tente de novo.' });
     }
   };
+  // Link público não passa pelo `enabled`: sem ninguém ligado, as tabelas nem existem.
+  app.use('/api/share', (req, res, next) => (orgs.size ? next() : res.status(404).json({ error: 'Não encontrado' })));
   // Quem pode o quê é conferido item a item em files-tree.js; freelancer só entra no que foi compartilhado com ele.
   const guard = [requireAuth, enabled];
   const { scopeOf, folderOf } = setupTreeRoutes(app, { ...deps, tree: files.tree, files, guard, route });
@@ -363,7 +370,7 @@ function setupFiles(app, deps) {
     const scope = await scopeOf(req, b.area, 'edit'), { area } = scope;
     if (!Number.isSafeInteger(size) || size < 0) return res.status(400).json({ error: 'Tamanho inválido.' });
     if (size > FILE_MAX) return res.status(413).json({ error: 'O limite por arquivo é de 50 GB.', code: 'file_limit' });
-    if (!files.target && !allowNoBackup) return res.status(503).json({ error: 'A cópia de segurança ainda não foi configurada.', code: 'no_backup' });
+    if (!files.target && !noBackupOk(req.org.id)) return res.status(503).json({ error: 'A cópia de segurança ainda não foi configurada.', code: 'no_backup' });
     const full = storageLimitError(req.org, (await files.pendingBytes(req.org.id)) + size);
     if (full) return res.status(507).json({ error: full, code: 'storage_limit' });
     const orgId = req.org.id, userId = req.user.id;
@@ -393,15 +400,19 @@ function setupFiles(app, deps) {
     res.json({ deleted: true });
   }));
 
-  let timer = null;
+  let timer = null, starting = null;
   return {
     ...files, orgs,
-    async start() {
-      await files.init();
-      if (!files.target) console.warn(allowNoBackup ? '  [files] ATENÇÃO: sem cópia de segurança (FILES_BACKUP=off)' : '  [files] sem FILES_BACKUP: envios recusados até haver cópia de segurança');
-      timer = setInterval(files.tick, 60000);
-      timer.unref();
-      files.tick();
+    // Chamado no boot e ao ligar a primeira organização pelo console. Repetir não faz nada; se falhar, dá para tentar de novo.
+    start() {
+      if (!starting) starting = (async () => {
+        await files.init();
+        if (!files.target) console.warn('  [files] ATENÇÃO: sem cópia de segurança dos arquivos');
+        timer = setInterval(files.tick, 60000);
+        timer.unref();
+        files.tick();
+      })().catch(e => { starting = null; throw e; });
+      return starting;
     },
     stop() { clearInterval(timer); }
   };

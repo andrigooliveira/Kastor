@@ -141,7 +141,7 @@ async function loadDB() {
   extractInlineBase64();
   backfillAttachmentSizes();
   if (prototypesApi) prototypesApi.cleanOrphans();
-  if (filesApi) await filesApi.start().catch(e => console.error('[files] não iniciou:', e.message));
+  if (filesApi && filesWanted()) await filesApi.start().catch(e => console.error('[files] não iniciou:', e.message));
   await loadAdminDiscordDefaults(); // carrega defaults de DM do Discord (KV)
   await seedDemandTypes(); // popula a biblioteca de tipos a partir dos fluxos (1x)
   // Migração de folders legados do cofre — cria entidades a partir do campo
@@ -7049,7 +7049,7 @@ function orgStorageAll(force) {
 }
 let prototypesApi = null; // prototypes.js (sites pra aprovação) — montado junto do suporte
 let decksApi = null;      // decks.js (reWork Presentations)
-let filesApi = null;      // files.js (reWork Arquivos) — null enquanto FILES_ORGS não liga ninguém
+let filesApi = null;      // files.js (reWork Arquivos) — null só se a configuração estiver errada
 // Anexos + arquivos dos protótipos e do reWork Arquivos (que não passam por /uploads).
 const orgStorage = (orgId) => {
   const st = orgStorageAll().get(orgId) || { bytes: 0, files: 0 };
@@ -7487,7 +7487,8 @@ consoleApi = require('./platform-console')(app, {
     google: googleCal.isConfigured()
   }),
   orgBilling: (org) => (billingApi ? billingApi.consoleOrgBilling(org) : null),
-  supportOpenCount: () => (supportApi ? supportApi.openCount() : 0)
+  supportOpenCount: () => (supportApi ? supportApi.openCount() : 0),
+  orgFiles: { info: orgFilesInfo, set: setOrgFiles }
 });
 supportApi = require('./support')(app, {
   getDb: () => rawDb, dataDir: DATA_DIR, saveEntity, removeEntity, uid, nowISO, requireAuth, orgPlan, store, broadcastToUser, makeRateLimit,
@@ -7507,12 +7508,36 @@ prototypesApi = require('./prototypes')(app, {
     return (s && allUsers().find(u => u.id === s.userId)) || null;
   }
 });
-// reWork Arquivos (files.js) — desligado até FILES_ORGS listar a organização.
-// Configuração errada desliga só este módulo; o resto do reWork sobe normal.
+// reWork Arquivos (files.js) — desligado até alguém ligar a organização no
+// console (org.files) ou em FILES_ORGS. Configuração errada desliga só este
+// módulo; o resto do reWork sobe normal.
+const filesEnvOrgs = require('./files').orgsFromEnv(process.env);
+const filesFlag = (id) => ((rawDb && rawDb.organizations) || []).find(o => o.id === id)?.files || null;
+// Quem já ligou um dia conta: a lixeira vence e o espaço é somado mesmo desligado.
+function filesWanted() { return filesEnvOrgs.size > 0 || ((rawDb && rawDb.organizations) || []).some(o => o.files); }
+let filesError = null;
+async function orgFilesInfo(org) {
+  if (!filesApi) return { available: false, error: filesError };
+  const f = org.files || {}, st = filesApi.orgUsage(org.id);
+  return {
+    available: true, on: filesApi.orgs.has(org.id), byEnv: filesEnvOrgs.has(org.id), everOn: !!org.files,
+    changedAt: f.at || null, changedBy: f.by || null, backup: !!filesApi.target, bytes: st.bytes, files: st.files,
+    freeBytes: await filesApi.storage.freeBytes().catch(() => null), minFreeBytes: filesApi.minFreeBytes
+  };
+}
+async function setOrgFiles(org, { on, noBackup, by }) {
+  if (on) await filesApi.start(); // cria pasta e tabelas antes de alguém enxergar
+  org.files = { on, noBackup: on ? noBackup : !!(org.files && org.files.noBackup), at: nowISO(), by };
+  saveEntity('organizations', org);
+}
 try {
-  const { setupFiles, optionsFromEnv, orgsFromEnv } = require('./files');
-  const orgs = orgsFromEnv(process.env);
-  if (orgs.size) filesApi = setupFiles(app, { ...optionsFromEnv(process.env, DATA_DIR), pool: store._pool, orgs, requireAuth, blockFreelancer, storageLimitError,
+  const { setupFiles, optionsFromEnv } = require('./files');
+  const opts = optionsFromEnv(process.env, DATA_DIR);
+  const orgs = {
+    has: (id) => filesEnvOrgs.has(id) || !!(filesFlag(id) || {}).on,
+    get size() { return filesEnvOrgs.size + ((rawDb && rawDb.organizations) || []).filter(o => o.files && o.files.on).length; }
+  };
+  filesApi = setupFiles(app, { ...opts, allowNoBackup: (id) => opts.allowNoBackup || !!(filesFlag(id) || {}).noBackup, pool: store._pool, orgs, requireAuth, blockFreelancer, storageLimitError,
     mime: EXT_TO_MIME, inlineSafe: INLINE_SAFE_EXT, makeThumb: _sharp ? _makeThumb : null, findSoffice,
     // Compartilhar pastas: quem está na organização, e o aviso no sino.
     orgActive: tenancy.orgActive,
@@ -7531,7 +7556,7 @@ try {
       return [...ws.map(id => 'w:' + id), ...(db.clients || []).filter(c => notDeleted(c) && ws.includes(c.workspaceId)).map(c => 'c:' + c.id)];
     }
   });
-} catch (e) { console.error('[files] desligado por erro de configuração:', e.message); }
+} catch (e) { filesError = e.message; console.error('[files] desligado por erro de configuração:', e.message); }
 // reWork Presentations (decks.js) — API /api/decks e sala /rt/decks/<id>
 decksApi = require('./decks')(app, {
   getDb: () => db, getRawDb: () => rawDb, saveEntity, uid, nowISO, requireAuth, canAccessWs,

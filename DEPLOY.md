@@ -252,7 +252,11 @@ docker run --rm -v kastor_kastor_backups:/backups alpine \
 
 ### reWork Arquivos
 
-Módulo desligado por padrão. O conteúdo fica no servidor e cada arquivo é copiado para fora dele logo que chega.
+Módulo desligado por padrão. O conteúdo fica no servidor e cada arquivo é copiado para fora dele logo que chega, se houver um destino de cópia.
+
+**Jeito simples, sem mexer no servidor:** no console, abra Organizações › a organização › reWork Arquivos › Ligar. Os arquivos ficam no volume `kastor_data`, junto com os anexos, e a tela mostra o espaço livre. Sem destino de cópia, ela pede uma confirmação.
+
+**Com disco separado ou cópia de segurança**, configure antes pelo ambiente:
 
 1. **Pasta:** crie `/srv/rework-arquivos` num disco ou partição separada do sistema, descomente a linha do volume no `docker-compose.yml` e defina `FILES_DIR=/app/files`. O envio é recusado quando sobram menos de 20 GB no disco (`FILES_MIN_FREE_GB`).
 2. **Cópia fora do servidor**, uma das duas:
@@ -260,7 +264,7 @@ Módulo desligado por padrão. O conteúdo fica no servidor e cada arquivo é co
    - NAS ou outro servidor montado na máquina: `FILES_BACKUP=dir` e `FILES_BACKUP_DIR`.
    - Sem cópia por enquanto: `FILES_BACKUP=off`. Arquivo apagado ou corrompido **não tem volta**, e RAID não cobre isso. Ao trocar para `s3` ou `dir`, tudo o que já foi enviado é copiado sozinho.
 3. **Teste a cópia** (se houver) dentro do container: `node scripts/files.js test-backup`.
-4. **Ligue** com `FILES_ORGS=<id da organização>`. Com `FILES_BACKUP` vazio, o envio continua recusado.
+4. **Ligue** pelo console ou com `FILES_ORGS=<id da organização>`. Ligada por `FILES_ORGS`, com `FILES_BACKUP` vazio, o envio continua recusado.
 
 Miniaturas de vídeo usam o `ffmpeg` e as de Word, Excel e PowerPoint usam o LibreOffice. Os dois já vêm na imagem Docker; fora dela, instale-os ou aponte `FFMPEG_PATH` e `FFPROBE_PATH`. Sem eles, a tela mostra o ícone do tipo.
 

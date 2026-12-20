@@ -155,7 +155,14 @@ test('Quem não pode: outra organização, outra pessoa, freelancer e módulo de
   assert.equal((await call('POST', '/api/files/uploads', { name: 'a', size: 1 }, 'org_a:u3:fl')).status, 404);
   assert.equal((await call('POST', '/api/files/uploads', { name: 'a', size: 1 }, 'org_c:u1')).status, 404);
   await call('DELETE', `/api/files/uploads/${u.id}`);
-  assert.equal(setupFiles(null, { orgs: orgsFromEnv({}) }), null, 'sem FILES_ORGS nada é montado');
+  // Ninguém ligado: responde 404 (link público incluído) e não cria pasta.
+  assert.equal(orgsFromEnv({}).size, 0);
+  const app = express(), longe = path.join(root, 'desligado');
+  setupFiles(app, { pool, dir: longe, target: null, orgs: new Set(), requireAuth: (req, res, next) => { req.org = { id: 'org_a' }; req.user = { id: 'u1' }; next(); }, canAccess: () => true, areaInfo: () => [] });
+  const srv = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  for (const p of ['/api/files/areas', '/api/share/' + 'a'.repeat(32)]) assert.equal((await fetch(`http://127.0.0.1:${srv.address().port}${p}`)).status, 404, p);
+  assert.equal(fs.existsSync(longe), false);
+  srv.closeAllConnections(); await new Promise(r => srv.close(r));
 });
 
 test('O mesmo arquivo ocupa uma vez por organização, e cada uma tem o seu', async () => {

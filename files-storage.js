@@ -82,13 +82,12 @@ function createStorage(root) {
   }
 
   async function freeBytes() {
-    const s = await fsp.statfs(root);
+    const s = await fsp.statfs(fs.existsSync(root) ? root : path.dirname(root)); // a pasta só nasce ao ligar
     return Number(s.bavail) * Number(s.bsize);
   }
 
-  fs.mkdirSync(root, { recursive: true });
   return {
-    root, blobPath, tmpPath, createTmp, writePart, place, freeBytes, hashFile,
+    root, prepare: () => fsp.mkdir(root, { recursive: true }), blobPath, tmpPath, createTmp, writePart, place, freeBytes, hashFile,
     tmpSize: (org, id) => sizeOf(tmpPath(org, id)),
     blobSize: (org, hash) => sizeOf(blobPath(org, hash)),
     thumbPath, storyPath,

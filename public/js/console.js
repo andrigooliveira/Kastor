@@ -764,6 +764,7 @@
       </div>
       ${planCard(o)}
       ${billingCard(d.billing)}
+      ${filesCard(d.files)}
       <div class="c-grid-2" style="margin-bottom:16px">
         <section class="c-card"><div class="c-card-head"><div><div class="c-card-title">Demandas criadas por dia</div><div class="c-card-sub">Últimos 30 dias</div></div></div><div class="c-card-body"><div id="ch-org-created"></div></div></section>
         <section class="c-card"><div class="c-card-head"><div><div class="c-card-title">Horas apontadas por mês</div><div class="c-card-sub">Últimos 6 meses</div></div></div><div class="c-card-body"><div id="ch-org-hours"></div></div></section>
@@ -842,9 +843,49 @@
     });
     document.getElementById('org-plan-btn').addEventListener('click', () => planModal(o, () => pageOrg(id)));
     document.getElementById('org-del-btn')?.addEventListener('click', () => deleteOrgModal(o, id));
+    document.getElementById('org-files-btn')?.addEventListener('click', () => filesModal(o, d.files, () => pageOrg(id)));
     paint();
     barChart(document.getElementById('ch-org-created'), dailyData(d.series.created), { title: 'Demandas criadas por dia', valueName: 'Demandas', format: v => `${num(v)} ${v === 1 ? 'demanda' : 'demandas'}`, height: 170 });
     barChart(document.getElementById('ch-org-hours'), months, { title: 'Horas apontadas por mês', valueName: 'Horas', format: hrs, height: 170 });
+  }
+
+  /* reWork Arquivos: liga por organização, sem mexer no servidor. */
+  function filesCard(f) {
+    const low = f.freeBytes != null && f.freeBytes < f.minFreeBytes;
+    const line = !f.available ? 'Indisponível: a configuração do servidor está errada.'
+      : f.byEnv ? 'Ligado pela configuração do servidor. Só muda por lá.'
+      : f.on ? 'A organização guarda arquivos por cliente e por equipe.'
+      : f.files ? 'Os arquivos continuam guardados e voltam ao ligar de novo.' : 'Pastas por cliente e por equipe, no lugar do Google Drive.';
+    const stat = (label, value, foot) => `<div><div class="c-hint">${label}</div><div class="c-cell-main">${value}</div><div class="c-hint">${foot}</div></div>`;
+    return `<section class="c-card" style="margin-bottom:16px">
+      <div class="c-card-head"><div><div class="c-card-title">reWork Arquivos</div><div class="c-card-sub"><span class="c-pill ${f.on ? 'c-pill--good' : ''}">${f.on ? 'Ligado' : 'Desligado'}</span><span style="margin-left:8px">${line}</span></div></div>
+        ${f.available && !f.byEnv ? `<button class="c-btn c-btn--sm${f.on ? '' : ' c-btn--primary'}" id="org-files-btn">${icon('power')}${f.on ? 'Desligar' : 'Ligar'}</button>` : ''}</div>
+      ${f.available ? `<div class="c-card-body">
+        <div class="c-usage-grid">
+          ${stat('Guardado', bytes(f.bytes), `${num(f.files)} ${f.files === 1 ? 'arquivo' : 'arquivos'}`)}
+          ${stat('Livre no servidor', f.freeBytes == null ? '—' : bytes(f.freeBytes), `Envios param quando sobrarem menos de ${bytes(f.minFreeBytes)}`)}
+        </div>
+        ${low ? `<div class="c-banner c-banner--bad" style="margin:14px 0 0">${icon('triangle-alert')}<div>O servidor está sem espaço: novos arquivos são recusados.</div></div>` : ''}
+        ${f.on && !f.backup ? `<div class="c-banner c-banner--warn" style="margin:14px 0 0">${icon('triangle-alert')}<div>Sem cópia de segurança. Se o disco do servidor falhar, os arquivos se perdem.</div></div>` : ''}
+      </div>` : ''}
+    </section>`;
+  }
+  function filesModal(o, f, done) {
+    const on = !f.on, ask = on && !f.backup, text = 'font-size:13.5px;color:var(--text-dim);margin-bottom:14px';
+    const m = modal(on ? 'Ligar o reWork Arquivos' : 'Desligar o reWork Arquivos', `<form id="f-files" novalidate>
+        <p style="${text}">${on
+          ? `O item Arquivos aparece no menu da organização ${esc(o.name)} assim que cada pessoa recarregar a página. O espaço usado conta no limite do plano.`
+          : `O item Arquivos some do menu da organização ${esc(o.name)} e os links de pastas param de abrir. Nada é apagado: ao ligar de novo, tudo volta.`}</p>
+        ${ask ? `<div class="c-field"><label style="display:flex;gap:10px;align-items:flex-start;font-size:13.5px;cursor:pointer"><input type="checkbox" name="noBackup" style="margin-top:3px"><span>Entendi que não há cópia de segurança: se o disco do servidor falhar, os arquivos se perdem.</span></label></div>` : ''}
+        <div class="c-error" role="alert"></div></form>`,
+      `<button class="c-btn" data-close>Cancelar</button><button class="c-btn ${on ? 'c-btn--primary' : 'c-btn--danger'}" id="fl-go">${on ? 'Ligar' : 'Desligar'}</button>`);
+    m.el.querySelector('#fl-go').addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget, form = m.el.querySelector('#f-files');
+      if (ask && !form.noBackup.checked) return fieldError(form, 'noBackup', 'Marque a confirmação para continuar.');
+      busy(btn, true, on ? 'Ligando…' : 'Desligando…');
+      try { await api(`/console/orgs/${encodeURIComponent(o.id)}/files`, { method: 'PUT', body: { on, noBackup: ask } }); m.close(); toast(on ? 'reWork Arquivos ligado.' : 'reWork Arquivos desligado.'); done(); }
+      catch (e) { busy(btn, false); fieldError(form, 'noBackup', e.message); }
+    });
   }
 
   function planCard(o) {
@@ -1875,6 +1916,7 @@
     server_recovery: 'Acesso recuperado pelo servidor', server_recovery_failed: 'Recuperação pelo servidor com código errado',
     org_created: 'Criou uma organização', org_owner_changed: 'Trocou o dono de uma organização',
     org_locale_changed: 'Mudou o país ou o idioma de uma organização',
+    org_files_on: 'Ligou o reWork Arquivos', org_files_off: 'Desligou o reWork Arquivos',
     admin_role_changed: 'Mudou o cargo de uma conta', role_created: 'Criou um cargo', role_updated: 'Editou um cargo', role_deleted: 'Apagou um cargo',
     billing_config: 'Mudou a configuração de pagamentos'
   };
@@ -1887,7 +1929,7 @@
     if (e.action === 'org_owner_changed') return `${esc(d.name)} → ${esc(d.owner)}`;
     if (e.action === 'org_locale_changed') return `${esc(d.name)}: ${esc(d.from)} → ${esc(d.to)}`;
     if (e.action === 'org_created') return `${esc(d.name)} · dono: ${esc(d.email)}`;
-    if (e.action === 'org_viewed') return esc(d.name || '');
+    if (e.action === 'org_viewed' || e.action === 'org_files_on' || e.action === 'org_files_off') return esc(d.name || '');
     if (e.action === 'admin_role_changed') return `${esc(d.email)}: ${esc(d.from)} → ${esc(d.to)}`;
     if (e.action === 'role_created' || e.action === 'role_updated' || e.action === 'role_deleted') return esc(d.name || '');
     if (d.email) return esc(d.email);

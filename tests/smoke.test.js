@@ -537,6 +537,28 @@ test('Console: superadmin pessoal é convidado e ativa com o app autenticador', 
   assert.equal((await req('/api/console/me', { headers: { Cookie: defaultConsoleCookie } })).status, 401, 'sessão do acesso padrão cai');
 });
 
+test('Console: liga e desliga o reWork Arquivos por organização', async () => {
+  const put = (id, body) => req(`/api/console/orgs/${id}/files`, { method: 'PUT', headers: { Cookie: consoleCookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const org = (await req('/api/console/orgs', { headers: { Cookie: consoleCookie } })).body.items.find(o => o.isDefault);
+  const card = async () => (await req('/api/console/orgs/' + org.id, { headers: { Cookie: consoleCookie } })).body.files;
+  const cookie = await loginCookie('admin', 'admin123');
+  const areas = () => req('/api/files/areas', { headers: { Cookie: cookie } });
+  assert.equal((await card()).on, false);
+  assert.equal((await areas()).status, 404, 'desligado por padrão');
+  assert.equal((await put(org.id, { on: 'sim' })).status, 400);
+  assert.equal((await put(org.id, { on: true })).body.field, 'noBackup', 'sem cópia, pede a confirmação');
+  assert.equal((await areas()).status, 404);
+  const on = await put(org.id, { on: true, noBackup: true });
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(on.body.on, true);
+  assert.ok(on.body.freeBytes > 0);
+  const seen = await areas();
+  assert.equal(seen.status, 200);
+  assert.equal((await put(org.id, { on: false })).body.on, false);
+  assert.equal((await areas()).status, 404);
+  assert.equal((await req(`/api/console/orgs/${org.id}/files`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"on":true,"noBackup":true}' })).status, 401);
+});
+
 test('Console: cargos limitam o que cada conta vê e muda', async () => {
   const as = (m, p, c, b) => req(p, { method: m, headers: { Cookie: c, 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
   const list = (await req('/api/console/admins', { headers: { Cookie: consoleCookie } })).body;

@@ -133,7 +133,7 @@ services:
       # (POST /api/console/recover). Deixe vazio quando não estiver usando.
       CONSOLE_RECOVERY_TOKEN: ${CONSOLE_RECOVERY_TOKEN:-}
 
-      # ── reWork Arquivos (desligado enquanto FILES_ORGS estiver vazia) ──
+      # ── reWork Arquivos (opcional: também liga pelo console, por organização) ──
       # Passo a passo em DEPLOY.md → "reWork Arquivos".
       FILES_ORGS: ${FILES_ORGS:-}
       FILES_DIR: ${FILES_DIR:-}

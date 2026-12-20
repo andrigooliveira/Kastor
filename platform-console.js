@@ -655,7 +655,7 @@ module.exports = function setupConsole(app, deps) {
     });
   });
 
-  app.get('/api/console/orgs/:id', requireConsole, (req, res) => {
+  app.get('/api/console/orgs/:id', requireConsole, async (req, res) => {
     const org = orgById(req.params.id);
     if (!org) return res.status(404).json({ error: 'Organização não encontrada. Se foi apagada de vez, os dados não existem mais.' });
     // Excluída: só o que precisa pra decidir (restaurar, baixar o backup, apagar).
@@ -700,7 +700,8 @@ module.exports = function setupConsole(app, deps) {
       if (slot) slot.value = Math.round((slot.value + (Number(e.hours) || 0)) * 10) / 10;
     }
     audit(req, 'org_viewed', { orgId: org.id, name: org.name });
-    res.json({ org: orgSummary(org), members, squads, hoursByMonth: months, series: { created: dailySeries(30, d => ts(d.createdAt), org.id) }, plans, billing: deps.orgBilling && can(req.consoleAdmin, 'billing', 'view') ? deps.orgBilling(org) : null, canBilling: can(req.consoleAdmin, 'billing', 'view') });
+    const files = await deps.orgFiles.info(org);
+    res.json({ org: orgSummary(org), files, members, squads, hoursByMonth: months, series: { created: dailySeries(30, d => ts(d.createdAt), org.id) }, plans, billing: deps.orgBilling && can(req.consoleAdmin, 'billing', 'view') ? deps.orgBilling(org) : null, canBilling: can(req.consoleAdmin, 'billing', 'view') });
   });
 
   /* ── Plano e limites ── */
@@ -773,6 +774,28 @@ module.exports = function setupConsole(app, deps) {
     saveEntity('organizations', org);
     audit(req, 'org_locale_changed', { orgId: org.id, name: org.name, from, to: label(org) });
     res.json(orgSummary(org));
+  });
+
+  /* ── reWork Arquivos: liga e desliga por organização ──
+     Desligar só esconde: os arquivos ficam guardados e voltam ao religar. */
+  app.put('/api/console/orgs/:id/files', requireConsole, async (req, res) => {
+    const org = allOrgs().find(o => o.id === req.params.id);
+    if (!org) return res.status(404).json({ error: 'Organização não encontrada.' });
+    const { on, noBackup } = req.body || {};
+    if (typeof on !== 'boolean') return res.status(400).json({ error: 'Diga se é para ligar ou desligar.' });
+    const info = await deps.orgFiles.info(org);
+    if (!info.available) return res.status(503).json({ error: 'O reWork Arquivos está com a configuração errada neste servidor.' });
+    if (info.byEnv) return res.status(409).json({ error: 'Esta organização foi ligada pela configuração do servidor (FILES_ORGS) e só muda por lá.' });
+    if (on && !info.backup && noBackup !== true) return res.status(400).json({ error: 'Confirme que os arquivos vão ficar sem cópia de segurança.', field: 'noBackup' });
+    if (on !== info.on) {
+      try { await deps.orgFiles.set(org, { on, noBackup: noBackup === true, by: req.consoleAdmin.name }); }
+      catch (e) {
+        console.error('[files] ligar pelo console:', e.message);
+        return res.status(500).json({ error: 'Não foi possível preparar a pasta dos arquivos no servidor. Tente de novo.' });
+      }
+      audit(req, on ? 'org_files_on' : 'org_files_off', { orgId: org.id, name: org.name });
+    }
+    res.json(await deps.orgFiles.info(org));
   });
 
   /* ── Exclusão (guarda 30 dias), restauração, backup e apagar de vez ── */
