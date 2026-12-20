@@ -7519,9 +7519,14 @@ let filesError = null;
 async function orgFilesInfo(org) {
   if (!filesApi) return { available: false, error: filesError };
   const f = org.files || {}, st = filesApi.orgUsage(org.id);
+  const health = await filesApi.health(org.id).catch(e => { console.error('[files] situação:', e.message); return null; });
+  if (health) health.items = health.items.map(i => ({
+    name: i.name, problem: i.problem,
+    area: ((i.area[0] === 'w' ? db.workspaces : db.clients) || []).find(x => x.id === i.area.slice(2))?.name || ''
+  }));
   return {
     available: true, on: filesApi.orgs.has(org.id), byEnv: filesEnvOrgs.has(org.id), everOn: !!org.files,
-    changedAt: f.at || null, changedBy: f.by || null, backup: !!filesApi.target, bytes: st.bytes, files: st.files,
+    changedAt: f.at || null, changedBy: f.by || null, backup: !!filesApi.target, bytes: st.bytes, files: st.files, health,
     freeBytes: await filesApi.storage.freeBytes().catch(() => null), minFreeBytes: filesApi.minFreeBytes
   };
 }

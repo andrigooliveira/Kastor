@@ -22330,6 +22330,18 @@ a.user-mini-card-name:hover { text-decoration: underline; text-underline-offset:
 /* Quem rola é a janela: sem este corte vertical, a barra da seleção gruda no topo. */
 #page-files, #page-files > .page-body { overflow: clip visible; }
 .fl-sel { position: sticky; top: 0; z-index: 4; }
+/* Caixa de seleção e pilha que segue o mouse ao mover vários itens. */
+.fl-boxing { user-select: none; -webkit-user-select: none; }
+.fl-boxing .fl-tile, .fl-boxing .mrow { pointer-events: none; }
+.fl-box { position: fixed; z-index: 800; pointer-events: none; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.fl-moving { opacity: .4; }
+.fl-moving-on, .fl-moving-on * { cursor: grabbing !important; }
+.fl-stack { position: fixed; left: 0; top: 0; z-index: 1000; width: 0; height: 0; pointer-events: none; }
+.fl-stack-card { position: absolute; left: -52px; top: -41px; width: 104px; padding: 4px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--hairline); box-shadow: var(--shadow-lg); will-change: transform; }
+.fl-stack-card .fl-thumb { border-radius: var(--radius-sm); visibility: visible; }
+.fl-stack-n { position: absolute; right: -12px; top: -12px; min-width: 26px; height: 26px; padding: 0 8px; display: flex; align-items: center; justify-content: center; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: var(--fs-base); font-weight: 600; font-variant-numeric: tabular-nums; animation: fl-pop .3s .12s var(--ease-out) backwards; }
+@keyframes fl-pop { from { transform: scale(0); } 70% { transform: scale(1.18); } }
+@media (prefers-reduced-motion: reduce) { .fl-stack-n { animation: none; } }
 .fl-sel-info { display: inline-flex; align-items: baseline; gap: 8px; padding: 0 6px; font-size: var(--fs-base); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fl-sel .fl-sel-rm { color: var(--danger); }
 .fl-foot { display: flex; align-items: center; gap: 4px; padding: 10px 6px 10px 12px; }

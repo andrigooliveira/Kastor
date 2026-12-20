@@ -206,6 +206,35 @@ test('Cópia e restauração: arquivo apagado e arquivo corrompido voltam idênt
   assert.deepEqual((await api.verify()).bad, []);
 });
 
+test('Conferência semanal: acha o defeito, avisa sem cópia, conserta com cópia ou reenvio', async () => {
+  const old = () => pool.query('UPDATE file_blobs SET checked_at = 1, created_at = 1');
+  const x = crypto.randomBytes(PART + 77), y = crypto.randomBytes(900);
+  await send(x, 'semana.psd'); await send(y, 'sumido.psd');
+  await api.tick(); await api.backupPending();
+  assert.equal((await api.checkSome()).checked, 0, 'recém-chegado já foi conferido');
+  const spoil = () => { const b = fs.readFileSync(blob('org_a', x)); b[5] ^= 1; fs.writeFileSync(blob('org_a', x), b); fs.unlinkSync(blob('org_a', y)); };
+
+  spoil(); await old();
+  const r = await api.checkSome();
+  assert.equal(r.restored, 2); assert.equal(r.bad, 0);
+  assert.ok(fs.readFileSync(blob('org_a', x)).equals(x));
+
+  const alone = createFiles({ pool, dir, target: null, minFreeBytes: 0, partSize: PART, log: quiet });
+  await alone.init();
+  spoil(); await old();
+  assert.equal((await alone.checkSome()).bad, 2);
+  assert.equal((await alone.checkSome()).checked, 0, 'não relê tudo a cada minuto');
+  const h = await api.health('org_a');
+  assert.equal(h.bad, 2);
+  assert.deepEqual(h.items.map(i => [i.name, i.problem]).sort(), [['semana.psd', 'corrompido'], ['sumido.psd', 'sumiu']]);
+  assert.equal((await api.health('org_b')).bad, 0);
+
+  await send(x, 'semana.psd'); await send(y, 'sumido.psd');
+  assert.equal((await api.health('org_a')).bad, 0, 'reenviar o original conserta');
+  assert.ok(fs.readFileSync(blob('org_a', x)).equals(x));
+  assert.deepEqual((await api.verify()).bad, []);
+});
+
 test('Cópia estragada nunca substitui nada, e arquivo corrompido nunca vai para a cópia', async () => {
   const a = crypto.randomBytes(3000), b = crypto.randomBytes(3000);
   await send(a, 'a.bin'); await api.tick(); await api.backupPending();

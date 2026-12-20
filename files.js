@@ -33,6 +33,8 @@ const FILE_MAX = 50 * GB;
 const UPLOAD_TTL_MS = 7 * 864e5;
 const MAX_OPEN_UPLOADS = 200; // por pessoa
 const FINISH_WAIT_MS = 15000;
+const CHECK_EVERY_MS = 7 * 864e5; // cada arquivo é relido uma vez por semana
+const CHECK_SLICE_MS = 15000;     // por minuto, para não disputar o disco com quem está usando
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS file_blobs (
@@ -46,6 +48,8 @@ const SCHEMA = `
     purge         BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (org_id, hash)
   );
+  ALTER TABLE file_blobs ADD COLUMN IF NOT EXISTS checked_at BIGINT;
+  ALTER TABLE file_blobs ADD COLUMN IF NOT EXISTS problem TEXT;
   CREATE TABLE IF NOT EXISTS file_uploads (
     id         TEXT   PRIMARY KEY,
     org_id     TEXT   NOT NULL,
@@ -167,8 +171,9 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
       if ((await storage.tmpSize(u.org_id, u.id)) !== null) await storage.place(u.org_id, tmp, hash);
       else if (!hash || (await storage.blobSize(u.org_id, hash)) !== size) throw fail('LOST', 'O envio se perdeu no servidor. Envie o arquivo de novo.');
       // Estava marcado para sair e voltou a ser usado: fica, e é copiado de novo.
-      await c.query(`INSERT INTO file_blobs (org_id, hash, size, created_at) VALUES ($1,$2,$3,$4)
-        ON CONFLICT (org_id, hash) DO UPDATE SET purge = FALSE, created_at = EXCLUDED.created_at,
+      // Reenviar o mesmo conteúdo conserta um arquivo que tinha se estragado.
+      await c.query(`INSERT INTO file_blobs (org_id, hash, size, created_at, checked_at) VALUES ($1,$2,$3,$4,$4)
+        ON CONFLICT (org_id, hash) DO UPDATE SET purge = FALSE, created_at = EXCLUDED.created_at, checked_at = EXCLUDED.checked_at, problem = NULL,
           backup_at = CASE WHEN file_blobs.purge THEN NULL ELSE file_blobs.backup_at END`, [u.org_id, hash, size, Date.now()]);
       const node = u.area ? await tree.commitFile(c, u, hash, size) : null;
       return (await c.query(`UPDATE file_uploads SET status = 'done', node_id = $3, updated_at = $2 WHERE id = $1 RETURNING *`, [u.id, Date.now(), node && node.id])).rows[0];
@@ -234,14 +239,51 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
   }
   const restoreBlob = (b) => fetchFromBackup(b, (tmp) => storage.place(b.org_id, tmp, b.hash));
 
+  /* Relê um arquivo do disco e compara com o hash. Erro de leitura também é defeito. */
+  async function inspect(b) {
+    try { return (await storage.hashFile(storage.blobPath(b.org_id, b.hash))) === b.hash ? null : 'corrompido'; }
+    catch (e) { return e.code === 'ENOENT' ? 'sumiu' : 'corrompido'; }
+  }
+  /* Conferência contínua: um pouco por minuto, dos mais antigos para os mais
+     novos, e continua de onde parou se o servidor reiniciar. Com cópia de
+     segurança, conserta sozinha; sem cópia, o problema aparece no console. */
+  let checking = null;
+  function checkSome(sliceMs = CHECK_SLICE_MS) {
+    if (!checking) checking = (async () => {
+      const out = { checked: 0, bad: 0, restored: 0 }, until = Date.now() + sliceMs;
+      while (Date.now() < until) {
+        const now = Date.now();
+        const [b] = await q(`SELECT * FROM file_blobs WHERE NOT purge AND COALESCE(checked_at, created_at) < CASE WHEN problem IS NULL THEN $1::bigint ELSE $2::bigint END
+          ORDER BY COALESCE(checked_at, created_at) LIMIT 1`, [now - CHECK_EVERY_MS, now - 864e5]);
+        if (!b) break;
+        let problem = await inspect(b);
+        if (problem && target && b.backup_at && (await storage.freeBytes()) - Number(b.size) >= minFreeBytes) {
+          try { await restoreBlob(b); problem = null; out.restored++; } catch (e) { log.error(`[files] restaurar ${keyOf(b)}: ${e.message}`); }
+        }
+        // Se foi reenviado ou apagado durante a leitura, este resultado não vale mais.
+        const kept = await q('UPDATE file_blobs SET checked_at = $3, problem = $4 WHERE org_id = $1 AND hash = $2 AND NOT purge AND created_at = $5 RETURNING hash', [b.org_id, b.hash, Date.now(), problem, b.created_at]);
+        out.checked++;
+        if (problem && kept.length) { out.bad++; if (!b.problem) log.error(`[files] arquivo ${problem}: ${keyOf(b)}`); }
+      }
+      return out;
+    })().catch(e => { log.error('[files] conferência:', e.message); return null; }).finally(() => { checking = null; });
+    return checking;
+  }
+  async function health(orgId) {
+    if (!ready) return null;
+    const [r] = await q(`SELECT COUNT(*) AS files, COUNT(*) FILTER (WHERE problem IS NOT NULL) AS bad,
+      MAX(COALESCE(checked_at, created_at)) AS last FROM file_blobs WHERE NOT purge AND org_id = $1`, [orgId]);
+    const items = Number(r.bad) ? await q(`SELECT DISTINCT ON (b.hash) n.name, n.area, b.problem FROM file_blobs b
+      JOIN file_versions v ON v.org_id = b.org_id AND v.hash = b.hash JOIN file_nodes n ON n.id = v.node_id
+      WHERE b.org_id = $1 AND b.problem IS NOT NULL AND NOT b.purge ORDER BY b.hash, v.created_at DESC LIMIT 20`, [orgId]) : [];
+    return { files: Number(r.files), bad: Number(r.bad), last: r.last ? Number(r.last) : null, items };
+  }
+
   /* Relê tudo do disco e compara com o hash. restore: conserta pela cópia. */
   async function verify({ restore = false } = {}) {
     const out = { ok: 0, bad: [], restored: 0 };
     for (const b of await q('SELECT * FROM file_blobs WHERE NOT purge ORDER BY org_id, hash')) {
-      let problem = null;
-      const size = await storage.blobSize(b.org_id, b.hash);
-      if (size === null) problem = 'sumiu';
-      else if ((await storage.hashFile(storage.blobPath(b.org_id, b.hash))) !== b.hash) problem = 'corrompido';
+      const problem = await inspect(b);
       if (!problem) { out.ok++; continue; }
       const item = { key: keyOf(b), size: Number(b.size), problem, restored: false };
       if (restore) {
@@ -311,7 +353,7 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
 
   return {
     storage, tree, target, minFreeBytes, init, cleanUp, orgUsage, pendingBytes, partCount, startUpload, getUpload, receivedParts, putPart, finishUpload, cancelUpload,
-    dropStaleUploads, backupPending, restoreBlob, verify, drill, status, purgeOrg, tick
+    dropStaleUploads, backupPending, restoreBlob, verify, checkSome, health, drill, status, purgeOrg, tick
   };
 }
 
@@ -408,7 +450,7 @@ function setupFiles(app, deps) {
       if (!starting) starting = (async () => {
         await files.init();
         if (!files.target) console.warn('  [files] ATENÇÃO: sem cópia de segurança dos arquivos');
-        timer = setInterval(files.tick, 60000);
+        timer = setInterval(() => { files.tick(); files.checkSome(); }, 60000);
         timer.unref();
         files.tick();
       })().catch(e => { starting = null; throw e; });

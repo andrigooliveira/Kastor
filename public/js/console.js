@@ -857,6 +857,8 @@
       : f.on ? 'A organização guarda arquivos por cliente e por equipe.'
       : f.files ? 'Os arquivos continuam guardados e voltam ao ligar de novo.' : 'Pastas por cliente e por equipe, no lugar do Google Drive.';
     const stat = (label, value, foot) => `<div><div class="c-hint">${label}</div><div class="c-cell-main">${value}</div><div class="c-hint">${foot}</div></div>`;
+    const h = f.health, bad = h ? h.bad : 0;
+    const PROBLEM = { sumiu: 'sumiu do disco', corrompido: 'estragou no disco' };
     return `<section class="c-card" style="margin-bottom:16px">
       <div class="c-card-head"><div><div class="c-card-title">reWork Arquivos</div><div class="c-card-sub"><span class="c-pill ${f.on ? 'c-pill--good' : ''}">${f.on ? 'Ligado' : 'Desligado'}</span><span style="margin-left:8px">${line}</span></div></div>
         ${f.available && !f.byEnv ? `<button class="c-btn c-btn--sm${f.on ? '' : ' c-btn--primary'}" id="org-files-btn">${icon('power')}${f.on ? 'Desligar' : 'Ligar'}</button>` : ''}</div>
@@ -864,7 +866,10 @@
         <div class="c-usage-grid">
           ${stat('Guardado', bytes(f.bytes), `${num(f.files)} ${f.files === 1 ? 'arquivo' : 'arquivos'}`)}
           ${stat('Livre no servidor', f.freeBytes == null ? '—' : bytes(f.freeBytes), `Envios param quando sobrarem menos de ${bytes(f.minFreeBytes)}`)}
+          ${h && h.files ? stat('Conferência', bad ? `${num(bad)} com problema` : 'Tudo certo', `Cada arquivo é relido toda semana · última ${rel(new Date(h.last).toISOString())}`) : ''}
         </div>
+        ${bad ? `<div class="c-banner c-banner--bad" style="margin:14px 0 0">${icon('triangle-alert')}<div><b>${bad === 1 ? 'Um arquivo precisa ser enviado de novo.' : `${num(bad)} arquivos precisam ser enviados de novo.`}</b> Envie o original na mesma pasta: ele conserta o que estragou.
+          <ul style="margin:8px 0 0;padding-left:18px">${h.items.map(i => `<li>${esc(i.name)}${i.area ? ` (${esc(i.area)})` : ''}: ${PROBLEM[i.problem] || esc(i.problem)}</li>`).join('')}${bad > h.items.length ? `<li>e mais ${num(bad - h.items.length)}</li>` : ''}</ul></div></div>` : ''}
         ${low ? `<div class="c-banner c-banner--bad" style="margin:14px 0 0">${icon('triangle-alert')}<div>O servidor está sem espaço: novos arquivos são recusados.</div></div>` : ''}
         ${f.on && !f.backup ? `<div class="c-banner c-banner--warn" style="margin:14px 0 0">${icon('triangle-alert')}<div>Sem cópia de segurança. Se o disco do servidor falhar, os arquivos se perdem.</div></div>` : ''}
       </div>` : ''}

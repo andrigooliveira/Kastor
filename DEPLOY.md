@@ -270,6 +270,8 @@ Miniaturas de vídeo usam o `ffmpeg` e as de Word, Excel e PowerPoint usam o Lib
 
 Pastas podem ser abertas por link em `/shared/<código>`, sem login. Se houver um proxy na frente, essa página e `/api/share/` precisam estar liberadas.
 
+O servidor relê cada arquivo uma vez por semana, aos poucos, e compara com o original. Com cópia configurada, conserta sozinho; sem cópia, o cartão do reWork Arquivos no console lista o que precisa ser enviado de novo.
+
 Manutenção, também dentro do container:
 
 | Comando | O que faz |

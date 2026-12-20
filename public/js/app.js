@@ -7834,7 +7834,7 @@ async function closeSupportTicket() {
    parou (o código do envio fica no localStorage). Servidor: files.js e
    files-tree.js. Nomes de arquivo e pasta levam translate="no". */
 const _fl = { area: null, folder: null, trash: false, data: null, key: '', sig: '', seq: 0, q: '', timer: null, trashDays: 30,
-  view: localStorage.getItem('rw-files-view') === 'list' ? 'list' : 'grid', sort: localStorage.getItem('rw-files-sort') || 'name', drag: null, sel: new Set(), last: null, names: {} };
+  view: localStorage.getItem('rw-files-view') === 'list' ? 'list' : 'grid', sort: localStorage.getItem('rw-files-sort') || 'name', sel: new Set(), last: null, names: {} };
 const _flOn = () => !!(me && me.org && me.org.files);
 const _flTeam = () => !_fl.data?.role || _fl.data.role === 'team'; // é da equipe dona da pasta
 const _flEdit = () => _fl.data?.role !== 'view';
@@ -8018,7 +8018,7 @@ function _flFolderHTML(d) {
     + (files.length ? _flSection('Arquivos', `<div class="fl-grid">${files.map(n => `<div class="fl-tile fl-file" ${_flDragAttrs(n)}>${_flCheck(n)}${_flVisual(n, 'fl-thumb')}
       <div class="fl-foot"><span class="fl-txt">${_flName(n)}<span class="fl-meta">${_orgBytes(n.size)} · <span title="${_flTitle(n.updatedAt)}">${_flWhen(n.updatedAt)}</span></span></span>${_flMenu(n)}</div></div>`).join('')}</div>`) : '');
 }
-const _flDragAttrs = (n) => !_flEdit() ? '' : `draggable="true" data-fl-id="${n.id}"${n.kind === 'folder' ? ` data-fl-drop="${n.id}"` : ''}`;
+const _flDragAttrs = (n) => !_flEdit() ? '' : `data-fl-id="${n.id}"${n.kind === 'folder' ? ` data-fl-drop="${n.id}"` : ''}`;
 function _flTable(items, mode) {
   const trash = mode === 'trash', search = mode === 'search';
   return `<div class="table-wrap mine-table-wrap mcard-wrap"><table class="mine-table-v2 mcard fl-table"><thead><tr>
@@ -8113,6 +8113,68 @@ document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && _fl.sel.size) return _flClear();
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a' && _fl.data?.items?.length && !ev.target.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')) { ev.preventDefault(); _flPickAll(); }
 });
+
+/* ── Seleção em caixa ── arrastar com o mouse a partir de um espaço vazio marca
+   tudo o que a caixa tocar. Ctrl, Cmd ou Shift somam ao que já estava marcado;
+   Esc desiste; um clique no vazio desmarca. Só mouse: no toque, arrastar rola. */
+(() => {
+  let box = null; // { x, y (início, a partir do canto da lista), cx, cy (mouse), before, keep, el, raf }
+  const canStart = (t) => currentPage === 'files' && t.closest && (t.closest('#page-files') || t.contains($('page-files')))
+    && !t.closest('[data-fl-id], a, button, input, select, textarea, label, .us-kebab, .us-header, .filters-bar, .banner')
+    && document.querySelector('#fl-list [data-fl-pick]');
+  const step = () => {
+    if (!box) return;
+    const list = $('fl-list');
+    const edge = box.cy < 70 ? box.cy - 70 : box.cy > innerHeight - 50 ? box.cy - innerHeight + 50 : 0; // perto da borda, a página rola
+    if (edge && box.el) window.scrollBy(0, Math.max(-22, Math.min(22, edge / 3)));
+    const r = list.getBoundingClientRect(), x0 = box.x + r.left, y0 = box.y + r.top;
+    if (!box.el) {
+      if (Math.hypot(box.cx - x0, box.cy - y0) < 6) return;
+      box.el = document.createElement('div');
+      box.el.className = 'fl-box';
+      document.body.appendChild(box.el);
+    }
+    const l = Math.min(x0, box.cx), t = Math.min(y0, box.cy), rt = Math.max(x0, box.cx), b = Math.max(y0, box.cy);
+    Object.assign(box.el.style, { left: l + 'px', top: t + 'px', width: rt - l + 'px', height: b - t + 'px' });
+    const sel = new Set(box.keep);
+    for (const c of list.querySelectorAll('[data-fl-pick]')) {
+      const i = c.closest('.fl-tile, tr').getBoundingClientRect();
+      if (i.left < rt && i.right > l && i.top < b && i.bottom > t) sel.add(c.dataset.flPick);
+    }
+    if (sel.size !== _fl.sel.size || [...sel].some(id => !_fl.sel.has(id))) { _fl.sel = sel; _flSync(); }
+    if (edge) next();
+  };
+  const next = () => { if (!box.raf) box.raf = requestAnimationFrame(() => { if (box) { box.raf = 0; step(); } }); };
+  const end = (cancel) => {
+    if (!box) return;
+    const b = box;
+    cancelAnimationFrame(b.raf);
+    if (b.el) step();
+    box = null;
+    document.body.classList.remove('fl-boxing');
+    b.el?.remove();
+    if (cancel) { _fl.sel = b.before; _flSync(); }
+    else if (!b.el && !b.add) { if (_fl.sel.size) _flClear(); }
+    else _fl.last = null;
+  };
+  document.addEventListener('pointerdown', ev => {
+    if (ev.pointerType !== 'mouse' || ev.button || box || !canStart(ev.target)) return;
+    if (ev.clientX >= document.documentElement.clientWidth) return; // barra de rolagem
+    const r = $('fl-list').getBoundingClientRect(), add = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+    box = { x: ev.clientX - r.left, y: ev.clientY - r.top, cx: ev.clientX, cy: ev.clientY, add, before: new Set(_fl.sel), keep: add ? new Set(_fl.sel) : new Set(), el: null, raf: 0 };
+    document.body.classList.add('fl-boxing'); // sem selecionar texto enquanto arrasta
+  });
+  document.addEventListener('pointermove', ev => {
+    if (!box) return;
+    if (!(ev.buttons & 1)) return end(); // soltou fora da janela
+    box.cx = ev.clientX; box.cy = ev.clientY;
+    next();
+  });
+  document.addEventListener('pointerup', () => end());
+  document.addEventListener('pointercancel', () => end(true));
+  window.addEventListener('scroll', () => { if (box?.el) next(); }, { passive: true });
+  document.addEventListener('keydown', ev => { if (box?.el && ev.key === 'Escape') { ev.stopPropagation(); end(true); } }, true);
+})();
 
 /* ── Mudanças ── */
 async function _flDo(path, method, body) {
@@ -8263,33 +8325,128 @@ async function _flUseVersion(id, v) {
   toast(`A versão ${v} voltou a ser a atual.`);
 }
 
-/* ── Arrastar: de fora para enviar, de dentro para mover ── */
+/* ── Mover arrastando ── com eventos de ponteiro, e não o arrastar nativo: no
+   Windows o nativo só informa a posição algumas vezes por segundo, e a pilha
+   andava aos pulos. Aqui ela é desenhada a cada quadro, só com transform. Cada
+   cartão sai do lugar dele e persegue o mouse no seu ritmo; daí a pilha. */
+(() => {
+  let d = null; // { id, el, x, y (mouse), x0, y0, ids, cards, over, raf, t, born }
+  const ROT = [-3, 6, -9, 11], OFF = [[0, 0], [7, 5], [-7, 8], [3, 12]], PACE = [70, 34, 24, 18];
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const mid = (e) => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const pose = (c) => `translate3d(${c.x}px, ${c.y}px, 0) rotate(${c.r}deg) scale(${c.s})`;
+  const tileOf = (id) => document.querySelector(`#fl-list [data-fl-id="${id}"]`);
+
+  function begin() {
+    d.ids = _fl.sel.has(d.id) ? [..._fl.sel] : [d.id]; // arrastar um dos marcados leva todos
+    const tiles = d.ids.map(tileOf).filter(Boolean), seen = (e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; };
+    const rest = tiles.filter(e => e !== d.el), top = [d.el, ...rest.filter(seen), ...rest.filter(e => !seen(e))].slice(0, ROT.length);
+    d.host = document.createElement('div');
+    d.host.className = 'fl-stack';
+    d.host.setAttribute('aria-hidden', 'true');
+    d.cards = top.map((tile, k) => {
+      const [x, y] = mid(tile), el = document.createElement('div');
+      // Só o de cima leva a miniatura; os de trás mal aparecem e são cartões lisos.
+      const pic = k ? document.createElement('span') : tile.querySelector('.fl-thumb, .fl-ic').cloneNode(true);
+      pic.classList.remove('fl-ic'); pic.classList.add('fl-thumb');
+      pic.querySelectorAll('img').forEach(m => { m.loading = 'eager'; m.decoding = 'sync'; });
+      el.className = 'fl-stack-card';
+      el.appendChild(pic);
+      if (!k && d.ids.length > 1) el.insertAdjacentHTML('beforeend', `<span class="fl-stack-n">${d.ids.length.toLocaleString(LOCALE)}</span>`);
+      return { el, tile, x, y: Math.max(-200, Math.min(innerHeight + 200, y)), r: 0, s: 1.3, k };
+    });
+    d.cards.slice().reverse().forEach(c => { c.el.style.transform = pose(c); d.host.appendChild(c.el); }); // o primeiro fica por cima
+    document.body.appendChild(d.host);
+    document.body.classList.add('fl-moving-on');
+    tiles.forEach(e => e.classList.add('fl-moving'));
+    d.born = d.t = performance.now();
+    d.raf = requestAnimationFrame(frame);
+  }
+  function aim() {
+    const t = document.elementFromPoint(d.x, d.y)?.closest('#page-files [data-fl-drop]');
+    const over = t && !d.ids.includes(t.dataset.flDrop) && (t.dataset.flDrop || null) !== _fl.folder ? t : null;
+    if (over === d.over) return;
+    d.over?.classList.remove('fl-over');
+    over?.classList.add('fl-over');
+    d.over = over;
+  }
+  function frame(now) {
+    if (!d?.cards) return;
+    const dt = Math.min(.04, Math.max(0, now - d.t) / 1000), still = calm(), warm = Math.min(1, .3 + (now - d.born) / 300); // começa devagar: dá para ver os cartões se juntando
+    d.t = now;
+    const edge = d.y < 70 ? d.y - 70 : d.y > innerHeight - 50 ? d.y - innerHeight + 50 : 0; // perto da borda, a página rola
+    if (edge) window.scrollBy(0, Math.max(-16, Math.min(16, edge / 4)));
+    for (const c of d.cards) {
+      const tx = d.x + 30 + OFF[c.k][0], ty = d.y + 34 + OFF[c.k][1], go = still ? 1 : 1 - Math.exp(-dt * PACE[c.k] * warm), soft = still ? 1 : 1 - Math.exp(-dt * 14);
+      const lean = still ? 0 : Math.max(-10, Math.min(10, (tx - c.x) * .1)) * warm; // inclina na direção do movimento
+      c.x += (tx - c.x) * go; c.y += (ty - c.y) * go;
+      c.r += (ROT[c.k] + lean - c.r) * soft; c.s += ((d.over ? .82 : 1) - c.s) * soft;
+      c.el.style.transform = pose(c);
+    }
+    aim();
+    d.raf = requestAnimationFrame(frame);
+  }
+  /* Soltou numa pasta: os cartões entram nela. Desistiu: voltam ao lugar. */
+  function end(cancel) {
+    const was = d;
+    d = null;
+    if (!was?.cards) return;
+    cancelAnimationFrame(was.raf);
+    document.body.classList.remove('fl-moving-on');
+    document.querySelectorAll('.fl-moving').forEach(e => e.classList.remove('fl-moving'));
+    was.over?.classList.remove('fl-over');
+    // O clique que vem depois de soltar não pode abrir o arquivo.
+    const mute = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+    window.addEventListener('click', mute, true);
+    setTimeout(() => window.removeEventListener('click', mute, true), 0);
+    const into = cancel ? null : was.over, ms = calm() ? 0 : into ? 200 : 240;
+    was.cards.forEach(c => {
+      const [x, y] = into ? mid(into) : c.tile.isConnected ? mid(c.tile) : [c.x, c.y];
+      c.el.animate([{ transform: pose(c), opacity: 1 }, { transform: pose({ x, y, r: 0, s: into ? .2 : 1.2 }), opacity: 0 }], { duration: ms + c.k * 25, easing: into ? 'cubic-bezier(.5, 0, .8, .6)' : 'cubic-bezier(.2, .8, .3, 1)', fill: 'forwards' });
+    });
+    setTimeout(() => was.host.remove(), ms + 110);
+    if (into) _flMoveTo(was.ids, into.dataset.flDrop || null);
+  }
+  document.addEventListener('pointerdown', ev => {
+    const el = ev.pointerType === 'mouse' && !ev.button && !d && currentPage === 'files' && ev.target.closest?.('#fl-list [data-fl-id]');
+    if (el && !ev.target.closest('button, input, .us-kebab')) d = { id: el.dataset.flId, el, x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, over: null };
+  });
+  document.addEventListener('pointermove', ev => {
+    if (!d) return;
+    if (!(ev.buttons & 1)) return end(true); // soltou fora da janela
+    d.x = ev.clientX; d.y = ev.clientY;
+    if (!d.cards && Math.hypot(d.x - d.x0, d.y - d.y0) > 6) { if (d.el.isConnected) begin(); else d = null; }
+  });
+  document.addEventListener('pointerup', ev => { if (d?.cards) { d.x = ev.clientX; d.y = ev.clientY; aim(); } end(); });
+  document.addEventListener('pointercancel', () => end(true));
+  window.addEventListener('blur', () => end(true));
+  document.addEventListener('selectstart', ev => { if (d) ev.preventDefault(); });
+  document.addEventListener('dragstart', ev => { if (ev.target.closest?.('#fl-list [data-fl-id]')) ev.preventDefault(); }); // o link do nome não arrasta sozinho
+  document.addEventListener('keydown', ev => { if (d?.cards && ev.key === 'Escape') { ev.stopPropagation(); end(true); } }, true);
+})();
+
+/* ── Enviar arrastando do computador ── */
 (() => {
   const inPage = (ev) => currentPage === 'files' && _fl.area && !_fl.trash && _fl.data?.role && _flEdit() && ev.target.closest?.('#page-files');
   const fromOs = (ev) => [...(ev.dataTransfer?.types || [])].includes('Files');
-  const clear = () => { document.querySelectorAll('.fl-over').forEach(e => e.classList.remove('fl-over')); $('page-files')?.classList.remove('fl-dragging'); };
-  document.addEventListener('dragstart', ev => {
-    const el = inPage(ev) && ev.target.closest('[data-fl-id]');
-    const id = el && el.dataset.flId;
-    _fl.drag = !el ? null : _fl.sel.has(id) ? [..._fl.sel] : [id]; // arrastar um dos marcados leva todos
-    if (el) { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setDragImage(el, 12, 12); }
-  });
+  let over = null; // pasta ou página destacada: só mexe na tela quando muda
+  const mark = (el) => {
+    if (el === over) return;
+    over?.classList.remove('fl-over', 'fl-dragging');
+    el?.classList.add(el.id === 'page-files' ? 'fl-dragging' : 'fl-over');
+    over = el;
+  };
   document.addEventListener('dragover', ev => {
-    if (!inPage(ev) || !(fromOs(ev) || _fl.drag)) return;
-    const el = ev.target.closest('[data-fl-drop]'), ok = el && !_fl.drag?.includes(el.dataset.flDrop);
-    clear();
-    if (_fl.drag && !ok) return;
+    if (!inPage(ev) || !fromOs(ev)) return;
     ev.preventDefault();
-    ev.dataTransfer.dropEffect = _fl.drag ? 'move' : 'copy';
-    if (ok) el.classList.add('fl-over'); else $('page-files').classList.add('fl-dragging');
+    ev.dataTransfer.dropEffect = 'copy';
+    mark(ev.target.closest('[data-fl-drop]') || $('page-files'));
   });
-  document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) clear(); });
-  document.addEventListener('dragend', () => { _fl.drag = null; clear(); });
+  document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) mark(null); });
   document.addEventListener('drop', async ev => {
-    clear();
+    mark(null);
     if (!inPage(ev)) return;
     const el = ev.target.closest('[data-fl-drop]'), to = el ? el.dataset.flDrop || null : _fl.folder;
-    if (_fl.drag) { const ids = _fl.drag; _fl.drag = null; if (el) { ev.preventDefault(); _flMoveTo(ids, to); } return; }
     if (!fromOs(ev)) return;
     ev.preventDefault();
     const area = _fl.area;
@@ -8366,6 +8523,7 @@ async function _flTry(it, fn) {
     if (it.status === 'off') throw new Error('off');
     try { const r = await fn(); it.net = false; return r; }
     catch (e) {
+      if (e.code === 'part_hash' && n < 3) continue; // estragou no caminho: manda de novo
       if (it.status === 'off' || !_flIsNet(e)) throw e;
       it.net = true; _flPaintUp();
       await new Promise(r => setTimeout(r, Math.min(30000, 1500 * 2 ** Math.min(n, 5))));
@@ -8394,7 +8552,10 @@ async function _flRun(it) {
   const worker = async () => {
     while (todo.length) {
       const n = todo.shift(), blob = it.file.slice(n * u.partSize, n * u.partSize + size(n));
-      await _flTry(it, () => _flPut(it, u.id, n, blob, count));
+      // O código de conferência sai dos mesmos bytes que vão para o servidor (só existe em https).
+      const data = await blob.arrayBuffer().catch(() => { throw new Error('O arquivo mudou ou saiu do lugar no seu computador. Envie de novo.'); });
+      const sha = window.crypto?.subtle ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map(b => b.toString(16).padStart(2, '0')).join('') : '';
+      await _flTry(it, () => _flPut(it, u.id, n, data, sha, count));
       delete it.prog[n]; base += size(n); count();
     }
   };
@@ -8410,21 +8571,18 @@ async function _flRun(it) {
   }
   _flResume.set(it.key, null);
 }
-function _flPut(it, upId, n, blob, count) {
+function _flPut(it, upId, n, data, sha, count) {
   return new Promise((ok, no) => {
     const x = new XMLHttpRequest();
     const bad = (msg, o) => { it.xhr.delete(x); delete it.prog[n]; no(Object.assign(new Error(msg), o)); };
     it.xhr.add(x);
     x.open('PUT', `/api/files/uploads/${upId}/parts/${n}`);
     x.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (sha) x.setRequestHeader('X-Part-Sha256', sha);
     if (_orgId) x.setRequestHeader('X-Org-Id', _orgId);
-    x.upload.onprogress = e => { it.prog[n] = Math.min(e.loaded, blob.size); count(); };
+    x.upload.onprogress = e => { it.prog[n] = Math.min(e.loaded, data.byteLength); count(); };
     x.onabort = () => bad('off');
-    x.onerror = async () => {
-      // Arquivo apagado ou alterado no computador dá o mesmo erro que internet caída.
-      try { await blob.slice(0, 1).arrayBuffer(); } catch { return bad('O arquivo mudou ou saiu do lugar no seu computador. Envie de novo.'); }
-      bad('Sem conexão', { _apiKind: 'network' });
-    };
+    x.onerror = () => bad('Sem conexão', { _apiKind: 'network' });
     x.onload = () => {
       if (x.status < 300) { it.xhr.delete(x); return ok(); }
       if (x.status === 401) forceLogout();
@@ -8432,7 +8590,7 @@ function _flPut(it, upId, n, blob, count) {
       try { d = JSON.parse(x.responseText); } catch {}
       bad(d.error || `Erro ${x.status}`, { status: x.status, code: d.code });
     };
-    x.send(blob);
+    x.send(data);
   });
 }
 function _flCancel(id) {
