@@ -1618,7 +1618,7 @@
 
   function billingCard(b) {
     if (!b) return `<section class="c-card" style="margin-bottom:16px"><div class="c-card-head"><div><div class="c-card-title">Assinatura</div><div class="c-card-sub">Sem assinatura pelo Asaas. O plano, se houver, foi definido aqui no console.</div></div></div></section>`;
-    const EV = { subscribed: 'Assinou', checkout: 'Abriu o pagamento', paid: 'Pagamento confirmado', overdue: 'Pagamento atrasou', canceled: 'Cancelou', plan_changed: 'Mudou de plano', refunded: 'Estorno', chargeback: 'Contestação', card_refused: 'Cartão recusado', pix_auto_refused: 'Pix Automático recusado', pix_auto_cancelled: 'Pix Automático cancelado', pix_auto_expired: 'Pix Automático expirou' };
+    const EV = { subscribed: 'Assinou', checkout: 'Abriu o pagamento', paid: 'Pagamento confirmado', overdue: 'Pagamento atrasou', canceled: 'Cancelou', plan_changed: 'Mudou de plano', upgrade_charge: 'Cobrança da diferença', upgrade_paid: 'Diferença paga', upgrade_late: 'Pagou diferença vencida: conferir', refunded: 'Estorno', chargeback: 'Contestação', card_refused: 'Cartão recusado', pix_auto_refused: 'Pix Automático recusado', pix_auto_cancelled: 'Pix Automático cancelado', pix_auto_expired: 'Pix Automático expirou' };
     return `<section class="c-card" style="margin-bottom:16px">
       <div class="c-card-head"><div><div class="c-card-title">Assinatura</div>
         <div class="c-card-sub">${bilStatusPill(b.status)}${b.founder ? ' <span class="c-pill c-pill--accent">Fundador</span>' : ''}

@@ -5356,7 +5356,8 @@ function _discordErrorMessage(reason) {
     case 'missing-params':  return 'O Discord não devolveu os parâmetros esperados. Tente de novo.';
     case 'invalid-state':   return 'Sessão de OAuth expirou (mais de 10 min). Tente de novo.';
     case 'exchange-failed': return 'Falha ao validar o retorno do Discord. Tente de novo em alguns segundos.';
-    case 'no-account':      return 'Nenhuma conta reWork está vinculada a esse Discord. Peça pra alguém da coordenação vincular seu ID, ou entre com usuário/senha e vincule no perfil.';
+    case 'no-account':      return 'Nenhuma conta reWork está vinculada a esse Discord. Entre com usuário e senha e vincule o Discord no seu perfil.';
+    case 'needs-link':      return 'Por segurança, confirme seu Discord uma vez: entre com usuário e senha e clique em Vincular com Discord no seu perfil.';
     case 'already-linked':  return 'Esse Discord já está vinculado a outra conta reWork. Desvincule lá antes de vincular aqui.';
     case 'user-not-found':  return 'Usuário não encontrado. Faça login de novo e tente vincular.';
     default:                return 'Não foi possível concluir o login com Discord (' + (reason || 'erro desconhecido') + '). Tente de novo.';
@@ -6776,7 +6777,7 @@ async function renderBilling(force) {
       <div class="bil-plans-head">
         <div>
           <h2 class="${hasSub ? 'bil-h3' : 'bil-h2'}">${hasSub ? 'Outros planos' : 'Escolha um plano'}</h2>
-          ${hasSub ? '<p class="bil-muted" style="margin:2px 0 0">Subir de plano libera os limites na hora; descer vale a partir da próxima cobrança.</p>' : ''}
+          ${hasSub ? '<p class="bil-muted" style="margin:2px 0 0">Para subir de plano, você paga só a diferença do período atual; descer vale a partir da próxima cobrança.</p>' : ''}
         </div>
         <div class="bil-cycle" role="radiogroup" aria-label="Ciclo de cobrança">
           <button type="button" role="radio" aria-checked="${_bil.cycle === 'MONTHLY'}" class="${_bil.cycle === 'MONTHLY' ? 'is-on' : ''}" onclick="setBillingCycle('MONTHLY')">Mensal</button>
@@ -6920,7 +6921,14 @@ function _bilCurrentCard(d) {
     }
   }
   if (b.founder) pills += pill('<i data-lucide="sparkles" class="ic-xs"></i>Preço de fundador', 'is-accent');
-  const next = b.nextPlanId ? `<p class="bil-current-next"><i data-lucide="arrow-down-right" class="ic-xs"></i>Muda para ${esc(_bilPlanName(b.nextPlanId))} na próxima cobrança.</p>` : '';
+  const upg = b.upgrade ? `<div class="bil-pm-pending">
+      <i data-lucide="clock" class="ic-sm"></i>
+      <span>Pague a diferença de <b>${_bilMoney(b.upgrade.value)}</b> para liberar o ${esc(_bilPlanName(b.upgrade.planId))}.</span>
+      ${d.canManage && b.upgrade.url ? `<a class="bil-co-link" href="${esc(b.upgrade.url)}" target="_blank" rel="noopener">Pagar agora</a>` : ''}
+      ${d.canManage ? '<button type="button" class="bil-co-link is-muted" onclick="discardBillingUpgrade()">Desistir</button>' : ''}
+    </div>` : '';
+  const next = b.nextPlan ? `<p class="bil-current-next"><i data-lucide="calendar-clock" class="ic-xs"></i>Muda para ${esc(_bilPlanName(b.nextPlan.id))} em ${_bilDate(b.nextPlan.from, { day: 'numeric', month: 'long' })}.</p>`
+    : b.nextPlanId ? `<p class="bil-current-next"><i data-lucide="arrow-down-right" class="ic-xs"></i>Muda para ${esc(_bilPlanName(b.nextPlanId))} na próxima cobrança.</p>` : '';
   const active = hasSub && b.status !== 'canceled' && !p.canceled;
   const links = d.canManage && d.enabled && active
     ? `<div class="bil-current-foot">
@@ -6944,6 +6952,7 @@ function _bilCurrentCard(d) {
       ${_orgMeter('Pessoas', d.seats.used, p.users, n, `${n(d.seats.members)} ${d.seats.members === 1 ? 'pessoa ativa' : 'pessoas ativas'}${d.seats.pending ? ` + ${n(d.seats.pending)} ${d.seats.pending === 1 ? 'convite pendente' : 'convites pendentes'}` : ''} · freelancers contam`)}
       ${_orgMeter('Armazenamento', d.storage.bytes, p.storageBytes, _orgBytes, `${n(d.storage.files)} ${d.storage.files === 1 ? 'arquivo' : 'arquivos'} · até ${_orgBytes(p.fileBytes)} por arquivo`)}
     </div>
+    ${upg}
     ${links}
   </section>`;
 }
@@ -7012,6 +7021,10 @@ function _bilMethodCard(d) {
     ${warn ? `<p class="bil-pm-warn"><i data-lucide="alert-triangle" class="ic-xs"></i><span>${warn}</span></p>` : ''}
     ${pendingNote}
   </section>`;
+}
+async function discardBillingUpgrade() {
+  try { await api('/billing/upgrade/discard', 'POST', {}); await renderBilling(true); }
+  catch (e) { toast(e.message, 'error'); }
 }
 async function discardBillingPending() {
   try { await api('/billing/pending/discard', 'POST', {}); await renderBilling(true); }
@@ -7477,18 +7490,34 @@ async function submitBillingCheckout() {
 async function changeBillingPlan(planId) {
   const d = _bil.data, b = d?.billing;
   if (!b) return;
-  const cur = d.catalog.find(x => x.id === b.planId), next = d.catalog.find(x => x.id === planId);
-  const up = next.users > cur.users;
+  const next = d.catalog.find(x => x.id === planId);
+  const price = `${_bilMoney(next.prices[b.cycle])}/${b.cycle === 'YEARLY' ? 'ano' : 'mês'}`;
+  let pv;
+  try { pv = await api('/billing/plan', 'POST', { planId, preview: true }); } catch (e) { toast(e.message, 'error'); return; }
+  const paidAhead = !!pv.until && Date.parse(pv.until) > Date.now();
   const ok = await showConfirm({
     title: `Mudar para ${next.name}?`,
-    message: up
-      ? `Os limites do ${next.name} valem agora. A partir da próxima cobrança, o valor passa a ser ${_bilMoney(next.prices[b.cycle])}/${b.cycle === 'YEARLY' ? 'ano' : 'mês'}.`
-      : `Você continua no ${cur.name} até a próxima cobrança; depois passa para o ${next.name}, por ${_bilMoney(next.prices[b.cycle])}/${b.cycle === 'YEARLY' ? 'ano' : 'mês'}.`,
-    okLabel: `Mudar para ${next.name}`
+    message: pv.charge
+      ? `Você paga agora ${_bilMoney(pv.charge)}, a diferença até ${_bilDate(pv.until, { day: 'numeric', month: 'long' })}. O ${next.name} é liberado quando o pagamento for confirmado. Depois, o valor passa a ser ${price}.`
+      : !paidAhead
+      ? `O ${next.name} é liberado quando o pagamento for confirmado. O valor passa a ser ${price}.`
+      : pv.immediate && d.plan.id === planId
+      ? `Você continua no ${next.name}, por ${price}. A mudança marcada para a próxima cobrança é cancelada.`
+      : pv.immediate
+      ? `Os limites do ${next.name} valem agora. A partir da próxima cobrança, o valor passa a ser ${price}.`
+      : `Você continua no ${d.plan.name} até a próxima cobrança; depois passa para o ${next.name}, por ${price}.`,
+    okLabel: pv.charge ? 'Gerar fatura' : `Mudar para ${next.name}`
   });
   if (!ok) return;
-  try { await api('/billing/plan', 'POST', { planId }); toast('Plano atualizado.', 'success'); await renderBilling(true); _bilRefreshOrg(); }
-  catch (e) { toast(e.message, 'error'); }
+  try {
+    const r = await api('/billing/plan', 'POST', { planId });
+    if (r.kind === 'invoice') {
+      if (r.url) window.open(r.url, '_blank', 'noopener');
+      toast('Fatura da diferença gerada. O plano é liberado quando ela for paga.', 'success');
+      _bil.payments = null;
+    } else toast('Plano atualizado.', 'success');
+    await renderBilling(true); _bilRefreshOrg();
+  } catch (e) { toast(e.message, 'error'); }
 }
 async function cancelBillingSubscription() {
   const p = _bil.data?.plan;
@@ -34213,6 +34242,12 @@ function openUserModal(id, opts) {
     ? (u.emailVerified ? 'Confirmado pela pessoa. Só ela troca, no perfil, com a senha e um link de confirmação.' : 'Ainda não confirmado: a pessoa vê um aviso no Início para confirmar.')
     : 'Se preencher, a pessoa confirma pelo aviso no Início antes de valer.';
   $('u-discord-id').value = u?.discordId || '';
+  // Conta do Discord confirmada: só a própria pessoa troca, no perfil.
+  const discordLocked = !!(id && u?.discordLocked && u.id !== me.id);
+  $('u-discord-id').disabled = discordLocked;
+  $('u-discord-hint').textContent = discordLocked
+    ? 'Vinculado pela pessoa. Só ela troca, no perfil.'
+    : 'Para receber avisos e menções. Não libera entrar com o Discord.';
   // Radio group: admin/mod/equipe/free — Membro (equipe) é o default (nenhum bit especial).
   const kind = u?.isAdmin ? 'admin'
     : u?.isModerator ? 'mod'
@@ -34259,7 +34294,7 @@ async function saveUser() {
     isModerator: $('u-moderator').checked,
     isFreelancer: !!($('u-freelancer') && $('u-freelancer').checked),
     workspaces: wsSel,
-    discordId: ($('u-discord-id').value || '').trim() || null,
+    discordId: $('u-discord-id').disabled ? undefined : (($('u-discord-id').value || '').trim() || null),
     email: $('u-email').disabled ? undefined : (($('u-email').value || '').trim() || null)
   };
   const pass = $('u-password').value;
@@ -35583,7 +35618,8 @@ async function saveDiscordId() {
    Se OAuth não está disponível, mantém apenas o input manual (comportamento
    antigo pra quem só tem o bot, sem client_id/secret cadastrados). */
 function renderProfileDiscordOAuth() {
-  const linked = !!me.discordId;
+  // Com o login do Discord ligado, vinculado = conta confirmada por lá.
+  const linked = _discordOAuthConfigured ? !!me.discordLinked : !!me.discordId;
   const chip = $('profile-discord-chip');
   if (chip) {
     chip.hidden = false;
@@ -35599,11 +35635,13 @@ function renderProfileDiscordOAuth() {
     const statusEl = $('profile-discord-oauth-status');
     if (statusEl) statusEl.textContent = linked
       ? 'Na tela de entrada, use Entrar com Discord para acessar sem senha.'
-      : 'Vincule para entrar com um clique e receber avisos por mensagem direta.';
+      : me.discordId
+        ? 'Você já recebe avisos por mensagem direta. Para entrar com o Discord, confirme a conta em Vincular com Discord.'
+        : 'Vincule para entrar com um clique e receber avisos por mensagem direta.';
     const lbl = $('profile-discord-oauth-btn-label');
     if (lbl) lbl.textContent = linked ? 'Trocar conta' : 'Vincular com Discord';
     const unlink = $('profile-discord-unlink-btn');
-    if (unlink) unlink.hidden = !linked;
+    if (unlink) unlink.hidden = !me.discordId;
   }
   paintIcons($('page-profile'));
 }

@@ -479,6 +479,7 @@
           'missing-params':  'O Discord não devolveu os parâmetros esperados. Tente de novo.',
           'invalid-state':   'Sessão de OAuth expirou (mais de 10 min). Tente de novo.',
           'exchange-failed': 'Falha ao validar o retorno do Discord. Tente de novo em alguns segundos.',
+          'needs-link':      'Por segurança, confirme seu Discord uma vez: entre com e-mail e senha e clique em Vincular com Discord no seu perfil.',
           'no-account':      'Nenhuma conta reWork está vinculada a esse Discord. Entre com e-mail e senha e vincule o Discord no seu perfil. Se recebeu um convite, use o link do e-mail.',
           'already-linked':  'Esse Discord já está vinculado a outra conta reWork.',
           'user-not-found':  'Usuário não encontrado. Faça login de novo e tente vincular.'

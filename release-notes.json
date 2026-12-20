@@ -1,5 +1,32 @@
 [
   {
+    "id": "2026-12-20-atualizacao-de-seguranca",
+    "date": "2026-12-20",
+    "title": "Atualização de segurança",
+    "highlights": [
+      "Reforçamos a proteção das contas, dos textos e dos documentos em todo o reWork.",
+      "Entrar com Discord agora exige que a própria pessoa vincule a conta, em Perfil. O ID preenchido por um administrador serve só para avisos e menções.",
+      "Se você participa de mais de uma organização e usa o Discord para entrar, entre uma vez com a sua senha e vincule de novo.",
+      "Depois de muitas tentativas de acesso com a senha errada, a conta fica protegida por alguns minutos.",
+      "Comentários, descrições e posts passam por uma limpeza mais rigorosa ao salvar. A formatação do editor continua igual.",
+      "Nos Docs, quem tem acesso só para leitura ou comentário não consegue alterar o texto, nem com o documento aberto por várias pessoas."
+    ]
+  },
+  {
+    "id": "2026-12-20-subir-de-plano",
+    "date": "2026-12-20",
+    "title": "Suba de plano pagando só a diferença",
+    "highlights": [
+      "Em Plano e pagamento, ao subir de plano no meio do período, você paga só a diferença dos dias que faltam.",
+      "O valor aparece antes de você confirmar. A fatura pode ser paga com Pix, boleto ou cartão.",
+      "Os limites do plano novo são liberados quando o pagamento é confirmado.",
+      "Durante o teste grátis, trocar de plano continua valendo na hora."
+    ],
+    "hideFor": [
+      "freelancer"
+    ]
+  },
+  {
     "id": "2026-12-14-lixeira-ver-demanda",
     "date": "2026-12-14",
     "title": "Veja demandas excluídas por completo na Lixeira",
@@ -81,6 +108,20 @@
       "Para retomar, clique no botão de play. Os prazos são adiados pelos dias em que a demanda ficou parada.",
       "Pausou e retomou no mesmo dia: o prazo continua o mesmo.",
       "O executor da etapa agora fica no rodapé, ao lado da etapa. Clique no avatar para trocar."
+    ]
+  },
+  {
+    "id": "2026-11-25-agenda-permissoes-por-nivel",
+    "date": "2026-11-25",
+    "title": "Agenda: quem pode mexer na agenda de quem",
+    "highlights": [
+      "Cada pessoa continua criando, editando e excluindo blocos na própria agenda.",
+      "Na agenda dos outros, você mexe só em quem está abaixo de você: o Dono na de Admins, Moderadores e Membros; o Admin na de Moderadores e Membros; o Moderador na de Membros.",
+      "Pessoas do mesmo nível não alteram a agenda uma da outra. Um Admin, por exemplo, não muda mais os blocos de outro Admin nem os do Dono.",
+      "Quando você não pode alterar uma agenda, ela abre só para consulta: sem os botões de editar e excluir e sem arrastar blocos."
+    ],
+    "hideFor": [
+      "freelancer"
     ]
   },
   {

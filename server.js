@@ -28,6 +28,7 @@ const fs         = require('fs');
 const os         = require('os');
 const path       = require('path');
 const { spawn }  = require('child_process');
+const { trustProxy } = require('./client-ip');
 const nodemailer = require('nodemailer');
 const auth       = require('./secure-store');
 const {
@@ -147,6 +148,7 @@ async function loadDB() {
   try { _migrateLegacyPasswordFolders(); } catch (e) { console.warn('migrateLegacyPasswordFolders:', e.message); }
   migrateOrgs();
   clearDoneStageOwners();
+  cleanStoredHtml();
   if (consoleApi) consoleApi.ensureDefaultAdmin();
   await flushDirty(); // garante que entidades criadas no seed/migrate sejam persistidas
 }
@@ -636,8 +638,10 @@ function publicUser(u, opts) {
   // pessoais: só voltam pro próprio usuário.
   // reminders/demandSeen/timeGapDismissed: estado pessoal com rota própria.
   // figma: token pessoal do Figma (criptografado) — nunca sai do servidor.
-  const { googleTokens, googleSyncTokens, pushSubs, knownIps, releaseNotesSeenIds, quickReplies, reminders, demandSeen, timeGapDismissed, mentionDismissed, heldNotifs, navMenu, emailChange, twoFactor, twoFactorSetup, onboardingPendingAt, googleLogin: gLogin, figma, ...rest } = u;
+  const { googleTokens, googleSyncTokens, pushSubs, knownIps, releaseNotesSeenIds, quickReplies, reminders, demandSeen, timeGapDismissed, mentionDismissed, heldNotifs, navMenu, emailChange, twoFactor, twoFactorSetup, onboardingPendingAt, googleLogin: gLogin, figma, discordLinkedAt, ...rest } = u;
   rest.googleConnected = !!googleTokens;
+  rest.discordLinked = discordLoginOk(u);   // entra com o Discord
+  rest.discordLocked = !!discordLinkedAt;   // só a própria pessoa troca
   rest.figmaConnected = !!(figma && figma.tokenEnc);
   rest.twoFactorMethod = twoFactorMethodOf(u);
   rest.emailVerified = !!(u.email && u.emailVerifiedAt);
@@ -747,6 +751,36 @@ function sanitizeDiscordId(raw) {
   if (!digits) return null;
   if (digits.length < 15 || digits.length > 22) return null;
   return digits;
+}
+/* O ID do Discord tem dois usos: receber avisos (DM, menção) e entrar com o
+   Discord. Pra avisos basta o número digitado; pra ENTRAR a pessoa precisa ter
+   provado a conta pelo login do Discord (discordLinkedAt) — senão quem digita o
+   próprio número no cadastro de outra pessoa entra na conta dela.
+   discordLinkedAt ausente = vínculo de antes desta regra: segue valendo pra
+   quem está em uma organização só. */
+function discordLoginOk(u) {
+  if (!u || !u.discordId) return false;
+  if (u.discordLinkedAt) return true;
+  return u.discordLinkedAt === undefined && tenancy.membershipsOf(u.id).length <= 1;
+}
+/* Grava o ID digitado à mão (perfil ou cadastro). Devolve { status, error } ou null. */
+function setManualDiscordId(u, raw, { self }) {
+  const empty = raw === null || raw === '';
+  const next = empty ? null : sanitizeDiscordId(raw);
+  if (!empty && !next) return { status: 400, error: 'ID do Discord inválido. Cole o ID numérico do usuário (15–22 dígitos).' };
+  if (next === (u.discordId || null)) return null;
+  if (!self && (u.discordLinkedAt || tenancy.membershipsOf(u.id).length > 1)) {
+    return { status: 403, error: 'O Discord desta conta só a própria pessoa troca, no perfil.' };
+  }
+  if (discordLoginOk(u) && !auth.hasPassword(u.id)) {
+    return { status: 400, error: 'Esta conta entra só pelo Discord. Defina uma senha antes de trocar ou remover o ID.' };
+  }
+  if (next && allUsers().some(x => x.id !== u.id && x.discordId === next && x.discordLinkedAt)) {
+    return { status: 409, error: 'Esse Discord já está vinculado a outra conta reWork.' };
+  }
+  u.discordId = next;
+  u.discordLinkedAt = null;
+  return null;
 }
 function appBaseUrl(req) {
   if (process.env.PUBLIC_URL) return String(process.env.PUBLIC_URL).replace(/\/+$/, '');
@@ -1871,7 +1905,9 @@ const app = express();
 // Reverse proxy (Nginx Proxy Manager, Traefik, etc): confia no X-Forwarded-*
 // pra req.secure/req.ip refletirem a origem real do usuário. Sem isso, cookies
 // seguros não seriam emitidos e rate limits por IP contariam tudo como localhost.
-app.set('trust proxy', 1);
+// O IP vem de trás pra frente no X-Forwarded-For, só enquanto o salto for
+// nosso (proxy direto, rede interna) ou do Cloudflare — ver client-ip.js.
+app.set('trust proxy', trustProxy(process.env.TRUST_PROXY));
 
 /* Compressão gzip/deflate — reduz app.js (1.12MB) e style.css (434KB) em
    ~75% na transmissão. Pula:
@@ -2485,8 +2521,8 @@ const _pwResetAttempts = new Map(); // ip → { count, resetAt }
 const LOGIN_MAX_PER_MIN = 5;
 const PWRESET_MAX_PER_MIN = 5;
 function clientIp(req) {
-  const fwd = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return fwd || req.ip || req.socket?.remoteAddress || 'unknown';
+  // Nunca ler o X-Forwarded-For direto: o começo dele é escrito por quem chama.
+  return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 /* Middleware genérico de rate limit por IP. `bucket` = Map local.
    Retorna 429 com Retry-After quando estoura; senão incrementa e chama next(). */
@@ -2507,6 +2543,24 @@ function makeRateLimit(bucket, max, label = 'requisições', keyFn = clientIp, w
     next();
   };
 }
+/* Limite por CONTA, além do limite por IP: trocar de IP não dá tentativas
+   novas na mesma conta. Quem já entrou naquele IP não é barrado por ele —
+   senão alguém de fora conseguiria trancar a pessoa do lado de fora. */
+function makeAccountLimit(max, windowMs) {
+  const fails = new Map(); // conta digitada → { count, resetAt }
+  const cur = key => { const r = fails.get(key); return r && Date.now() < r.resetAt ? r : null; };
+  return {
+    retryAfter: key => { const r = cur(key); return r && r.count >= max ? Math.ceil((r.resetAt - Date.now()) / 1000) : 0; },
+    fail(key) {
+      const r = cur(key) || { count: 0, resetAt: Date.now() + windowMs };
+      r.count++;
+      fails.set(key, r);
+      if (fails.size > 5000) for (const [k, v] of fails) if (Date.now() > v.resetAt) fails.delete(k);
+    },
+    clear: key => fails.delete(key)
+  };
+}
+const loginAccountLimit = makeAccountLimit(20, 15 * 60 * 1000);
 const rateLimitPwReset = makeRateLimit(_pwResetAttempts, PWRESET_MAX_PER_MIN, 'tentativas');
 app.post('/api/login', async (req, res) => {
   const ip = clientIp(req);
@@ -2526,8 +2580,15 @@ app.post('/api/login', async (req, res) => {
   const candidates = ident ? db.users.filter(u =>
     String(u.username || '').toLowerCase() === ident || (u.email && u.email.toLowerCase() === ident)
   ) : [];
+  const accountKey = ident.slice(0, 200);
+  const wait = candidates.some(u => (u.knownIps || []).includes(ip)) ? 0 : loginAccountLimit.retryAfter(accountKey);
+  if (wait) {
+    res.set('Retry-After', String(wait));
+    return res.status(429).json({ error: `Muitas tentativas nesta conta. Aguarde ${Math.ceil(wait / 60)} min ou use "Esqueci minha senha".`, retryAfter: wait });
+  }
   const user = candidates.find(u => auth.verifyPassword(u.id, password)) || null;
   if (!user) {
+    loginAccountLimit.fail(accountKey);
     rec.count++;
     _loginAttempts.set(ip, rec);
     return res.status(401).json({ error: 'Usuário ou senha incorretos' });
@@ -2543,6 +2604,7 @@ app.post('/api/login', async (req, res) => {
   }
   // Sucesso: zera o contador desse IP
   _loginAttempts.delete(ip);
+  loginAccountLimit.clear(accountKey);
   // Verificação em duas etapas: a senha certa só libera o segundo passo.
   if (twoFactorOn(user)) {
     const t = await startTwoFactorTicket(req, user, 'password');
@@ -3100,17 +3162,25 @@ app.get('/api/auth/discord/callback', async (req, res) => {
     const back = entry.ret === 'onboarding' ? '/' : '/profile'; // primeiros passos voltam pro /
     const user = db.users.find(u => u.id === entry.userId && u.active !== false);
     if (!user) return res.redirect('/?discord=error&reason=user-not-found');
-    const clash = db.users.find(u => u.id !== user.id && u.discordId === profile.id);
-    if (clash) {
+    const clashes = allUsers().filter(u => u.id !== user.id && u.discordId === profile.id);
+    if (clashes.some(u => u.discordLinkedAt !== null)) {
       return res.redirect(back + '?discord=error&reason=' + encodeURIComponent('already-linked'));
     }
+    // Número só digitado no cadastro de outra pessoa não vale contra quem provou a conta.
+    clashes.forEach(u => { u.discordId = null; saveEntity('users', u); });
     user.discordId = profile.id;
+    user.discordLinkedAt = nowISO();
     saveEntity('users', user);
     return res.redirect(back + '?discord=linked');
   }
 
   // mode = 'login' — resolve user por discordId
-  const user = db.users.find(u => u.discordId === profile.id && u.active !== false);
+  const sameId = allUsers().filter(u => u.discordId === profile.id && u.active !== false);
+  const allowed = sameId.filter(discordLoginOk);
+  const user = allowed.find(u => u.discordLinkedAt) || (allowed.length === 1 ? allowed[0] : null);
+  if (!user && sameId.length) {
+    return res.redirect('/?discord=error&reason=' + encodeURIComponent('needs-link'));
+  }
   if (!user) {
     return res.redirect('/?discord=error&reason=' + encodeURIComponent('no-account'));
   }
@@ -3134,6 +3204,7 @@ app.post('/api/me/discord/unlink', requireAuth, (req, res) => {
     });
   }
   u.discordId = null;
+  u.discordLinkedAt = null;
   saveEntity('users', u);
   res.json({ ok: true, user: publicUser(u, { self: true }) });
 });
@@ -3547,13 +3618,8 @@ app.put('/api/me', requireAuth, (req, res) => {
     u.location = raw || null;
   }
   if (discordId !== undefined) {
-    if (discordId === null || discordId === '') {
-      u.discordId = null;
-    } else {
-      const did = sanitizeDiscordId(discordId);
-      if (!did) return res.status(400).json({ error: 'ID do Discord inválido. Cole o ID numérico do usuário (15–22 dígitos).' });
-      u.discordId = did;
-    }
+    const bad = setManualDiscordId(u, discordId, { self: u.id === req.user.id });
+    if (bad) return res.status(bad.status).json({ error: bad.error });
   }
   // E-mail só muda pelo fluxo com senha + link de confirmação (/api/me/email).
   if (email !== undefined && normEmail(email) !== normEmail(u.email)) {
@@ -6296,7 +6362,7 @@ app.post('/api/users', requireAuth, adminOnly, (req, res) => {
     // Freelancer é excludente com admin/moderador — silenciosamente ignora se veio junto.
     isFreelancer: !isAdmin && !isModerator && !!isFreelancer,
     avatar: null,
-    active: true, workspaces: wsList, discordId: did, email: mail,
+    active: true, workspaces: wsList, discordId: did, discordLinkedAt: null, email: mail,
     emailPrefs: defaultEmailPrefs(), createdAt: nowISO()
   };
   db.users.push(user);
@@ -6335,13 +6401,8 @@ app.put('/api/users/:id', requireAuth, adminOnly, (req, res) => {
     u.workspaces = workspaces.filter(id => db.workspaces.some(w => w.id === id));
   }
   if (discordId !== undefined) {
-    if (discordId === null || discordId === '') {
-      u.discordId = null;
-    } else {
-      const did = sanitizeDiscordId(discordId);
-      if (!did) return res.status(400).json({ error: 'ID do Discord inválido. Cole o ID numérico do usuário (15–22 dígitos).' });
-      u.discordId = did;
-    }
+    const bad = setManualDiscordId(u, discordId, { self: u.id === req.user.id });
+    if (bad) return res.status(bad.status).json({ error: bad.error });
   }
   if (email !== undefined && !u.email && email) {
     if (!isValidEmail(email)) return res.status(400).json({ error: 'E-mail inválido.' });
@@ -6818,7 +6879,7 @@ app.post('/api/invites/public/:token/accept', rateLimitInvitePublic, (req, res) 
   const now = nowISO();
   const user = {
     id: uid(), username: un, name: nm, avatar: null,
-    discordId: null, email: inv.email, emailVerifiedAt: now,
+    discordId: null, discordLinkedAt: null, email: inv.email, emailVerifiedAt: now,
     emailPrefs: defaultEmailPrefs(), createdAt: now,
     invitedBy: inv.invitedBy || null, inviteId: inv.id, termsAcceptedAt: now,
     onboardingPendingAt: now
@@ -6875,7 +6936,11 @@ const PLANS = plansApi.list;
 const planById = plansApi.byId;
 function orgPlan(org) {
   const saved = (org && org.plan) || {};
-  const base = planById(saved.id) || planById('custom');
+  // Plano já pago que começou depois (billing.js, org.plan.steps).
+  const steps = saved.steps || [];
+  const step = steps.filter(s => Date.parse(s.from) <= Date.now()).pop();
+  const later = steps.find(s => Date.parse(s.from) > Date.now()) || null;
+  const base = planById(step ? step.id : saved.id) || planById('custom');
   const custom = base.id === 'custom';
   const users = custom ? (Number(saved.users) > 0 ? Math.floor(Number(saved.users)) : null) : base.users;
   const storageGb = custom ? (Number(saved.storageGb) > 0 ? Number(saved.storageGb) : null) : base.storageGb;
@@ -6896,6 +6961,7 @@ function orgPlan(org) {
     trial: !!base.trial, trialEndsAt,
     trialDaysLeft: left == null ? null : Math.max(0, Math.ceil(left / 864e5)),
     paidUntil, canceled, graceEndsAt,
+    next: later ? { id: later.id, from: later.from } : null,
     overdue: !!(paidUntil && Date.now() > paidMs),
     readOnly: trialOver || unpaid,
     readOnlyReason: trialOver ? 'trial' : unpaid ? (canceled ? 'canceled' : 'unpaid') : null
@@ -7402,7 +7468,7 @@ let supportApi = null; // support.js (chamados) — idem
 consoleApi = require('./platform-console')(app, {
   getDb: () => rawDb, tenancy, createOrgWithOwner, store, auth, saveEntity, removeEntity, uid, nowISO, notDeleted,
   plans: PLANS, orgPlan, orgUsage, buildOrgExport, orgExportFilename, purgeOrg, fmtBytes, trialDays: plansApi.trialDays, uploadMaxMb: UPLOAD_MAX_BYTES / MB,
-  makeRateLimit, clientIp, parseCookies, isHttpsRequest, isValidEmail,
+  makeRateLimit, makeAccountLimit, clientIp, parseCookies, isHttpsRequest, isValidEmail,
   mailEnabled, sendEmail, emailTpl, appBaseUrl, mailIn,
   uploadsDir: UPLOADS_DIR, buildSha: BUILD_SHA, publicDir: path.join(__dirname, 'public'),
   integrations: () => ({
@@ -9752,61 +9818,32 @@ function normalizeUrlSrv(raw) {
   if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
   return 'https://' + s;
 }
-/* Sanitiza HTML de comentário — allowlist estreita cobrindo o que o editor
-   rich text emite (b/strong/i/em/u, listas, br, p, div, spans/mentions, links,
-   imagens). Bloqueia scripts, handlers on*, javascript: URIs. Imagens em data:
-   são materializadas em /uploads (mesmo padrão de sanitizeAttachments). */
-const COMMENT_HTML_ALLOWED_TAGS = new Set([
-  'b', 'strong', 'i', 'em', 'u', 's', 'strike',
-  'p', 'div', 'br',
-  'ol', 'ul', 'li',
-  'a', 'span', 'img', 'code', 'pre', 'blockquote'
-]);
-const COMMENT_HTML_ATTR_ALLOWLIST = {
-  a:    ['href', 'title', 'target', 'rel'],
-  img:  ['src', 'alt', 'title', 'width', 'height'],
-  span: ['class']
-};
-// 60 MB — teto do input BRUTO pro sanitizer (comentários + descrições).
-// Cabe várias imagens grandes coladas; o sanitizer converte data URIs em /uploads,
-// então o valor GRAVADO em disco/DB fica sempre em KB.
-const COMMENT_HTML_MAX_LEN = 60 * 1024 * 1024;
-function sanitizeCommentHtml(input) {
-  let html = String(input == null ? '' : input);
-  if (html.length > COMMENT_HTML_MAX_LEN) html = html.slice(0, COMMENT_HTML_MAX_LEN);
-  // Remove blocos completos que nunca são seguros — mesmo antes do stripping.
-  html = html.replace(/<!--[\s\S]*?-->/g, '');
-  html = html.replace(/<(script|style|iframe|object|embed|link|meta)[\s\S]*?<\/\1>/gi, '');
-  html = html.replace(/<(script|style|iframe|object|embed|link|meta)\b[^>]*\/?>/gi, '');
-  // Substitui data: em <img src="..."> por URL persistida em /uploads.
-  html = html.replace(/<img\b([^>]*)>/gi, (_full, attrs) => {
-    const srcMatch = /\bsrc\s*=\s*"([^"]*)"|\bsrc\s*=\s*'([^']*)'/i.exec(attrs);
-    const src = srcMatch ? (srcMatch[1] || srcMatch[2] || '') : '';
-    let outSrc = '';
-    if (/^data:image\//i.test(src)) {
-      const saved = saveUploadFromDataUri(src, 'comment-image');
-      if (saved) outSrc = saved.url;
-    } else if (/^https?:\/\//i.test(src) || src.startsWith('/uploads/')) {
-      outSrc = src;
-    }
-    if (!outSrc) return '';
-    const altMatch = /\balt\s*=\s*"([^"]*)"/i.exec(attrs);
-    const alt = altMatch ? altMatch[1] : '';
-    // Largura definida ao redimensionar no editor — só número em px, limitado.
-    const wMatch = /(?:^|\s)width\s*=\s*["']?(\d{1,4})["']?/i.exec(attrs);
-    const width = wMatch ? Math.min(4000, Math.max(16, Number(wMatch[1]))) : null;
-    return `<img src="${escAttr(outSrc)}" alt="${escAttr(alt)}"${width ? ` width="${width}"` : ''}>`;
-  });
-  // Walk pelas tags restantes com allowlist.
-  html = html.replace(/<(\/?)\s*([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^>]*)?)\/?>/g, (match, close, tag, rawAttrs) => {
-    const t = tag.toLowerCase();
-    if (!COMMENT_HTML_ALLOWED_TAGS.has(t)) return '';
-    if (close) return `</${t}>`;
-    if (t === 'img') return match; // já tratada acima
-    return `<${t}${_sanitizeCommentAttrs(t, rawAttrs || '')}>`;
-  });
-  // Remove tags órfãs deixadas pelo passo anterior.
-  return html.trim();
+/* Limpeza do HTML de comentários, descrições e posts: html-sanitize.js. */
+const htmlSanitize = require('./html-sanitize');
+const { sanitizeCommentHtml, sanitizePostHtml, needsCleaning: htmlNeedsCleaning } = htmlSanitize({ saveUpload: (uri, name) => saveUploadFromDataUri(uri, name) });
+const _decodeHtmlEntities = htmlSanitize.decodeEntities;
+/* Revisa no boot o que foi gravado antes do filtro atual. Só regrava o que tem
+   algo fora da lista permitida; texto que está bom não muda. */
+function cleanStoredHtml() {
+  let n = 0;
+  const fix = (type, entity, obj, field, kind) => {
+    if (!htmlNeedsCleaning(obj[field], kind)) return;
+    const next = kind === 'post' ? sanitizePostHtml(obj[field]) : sanitizeCommentHtml(obj[field]);
+    if (next === obj[field]) return;
+    obj[field] = next;
+    markDirty(type, entity, 'upsert');
+    n++;
+    console.log(`› HTML fora do permitido removido: ${type}/${entity.id}`);
+  };
+  for (const d of rawDb.demands || []) {
+    fix('demands', d, d, 'description', 'comment');
+    for (const c of d.comments || []) if (c && c.format === 'html') fix('demands', d, c, 'text', 'comment');
+  }
+  for (const p of rawDb.posts || []) fix('posts', p, p, 'content', 'post');
+  for (const type of ['templates', 'recurrings', 'listas']) for (const x of rawDb[type] || []) fix(type, x, x, 'description', 'comment');
+  for (const f of rawDb.flows || []) fix('flows', f, f, 'defaultDescription', 'comment');
+  for (const t of rawDb.clientTemplates || []) for (const f of t.flows || []) if (f) fix('clientTemplates', t, f, 'defaultDescription', 'comment');
+  if (n) console.log(`› Revisão de HTML: ${n} texto(s) limpo(s)`);
 }
 // Tira espaços e linhas em branco do FIM do comentário: Enter/espaço sobrando,
 // <br> soltos, &nbsp; e blocos vazios (<div><br></div>, <p></p>) — inclusive
@@ -9823,32 +9860,6 @@ function trimTrailingBlankHtml(html) {
     s = s.replace(_TRAIL_BLANK_RE, '').replace(_TRAIL_IN_BLOCK_RE, '$1');
   } while (s !== prev);
   return all.slice(0, cut) + s;
-}
-function _sanitizeCommentAttrs(tag, raw) {
-  const allowed = COMMENT_HTML_ATTR_ALLOWLIST[tag];
-  if (!allowed) return '';
-  const out = [];
-  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    const name = m[1].toLowerCase();
-    if (!allowed.includes(name)) continue;
-    if (name.startsWith('on')) continue; // paranoia — allowlist já bloqueia, mas fica explícito
-    const val = m[2] !== undefined ? m[2] : m[3];
-    if ((name === 'href' || name === 'src') && /^\s*javascript:/i.test(val)) continue;
-    if (tag === 'span' && name === 'class' && val !== 'mention') continue;
-    if (tag === 'a' && name === 'target' && val !== '_blank') continue;
-    if (tag === 'a' && name === 'rel' && !/^(noopener|noreferrer|(noopener\s+noreferrer))$/.test(val)) continue;
-    out.push(` ${name}="${escAttr(val)}"`);
-  }
-  // Força rel="noopener noreferrer" em <a target="_blank">
-  if (tag === 'a' && out.some(a => a.includes('target="_blank"')) && !out.some(a => a.includes('rel='))) {
-    out.push(' rel="noopener noreferrer"');
-  }
-  return out.join('');
-}
-function escAttr(s) {
-  return String(s).replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
 }
 // Extrai texto puro do HTML pra rodar regex de menção e gerar preview.
 function stripHtmlToText(html) {
@@ -9885,220 +9896,6 @@ function sanitizeAttachments(arr) {
     const size = uploadSizeOf(data) || (Number(a.size) > 0 ? Math.round(Number(a.size)) : 0);
     return { id: a.id || uid(), kind: 'file', name: String(a.name || 'arquivo'), type: String(a.type || ''), data, ...(size ? { size } : {}), addedAt: a.addedAt || nowISO() };
   }).filter(a => a.kind === 'link' ? a.url : a.data);
-}
-
-/* ─── SANITIZER DA BASE DE CONHECIMENTO ───
-   Estende o sanitizer de comentários: mesma allowlist + headings + tabelas +
-   iframe com host whitelisted (YouTube, Vimeo, Loom, Google Docs/Slides/
-   Sheets/Drive, Notion, Miro, Figma, Looker Studio, Airtable, CodePen,
-   CodeSandbox). Anti-XSS mesma linha: sem script, sem handlers on-*, sem
-   javascript: em href/src. Cap 1MB. */
-const POST_HTML_MAX_LEN = 1_000_000;
-const POST_HTML_ALLOWED_TAGS = new Set([
-  'b', 'strong', 'i', 'em', 'u', 's',
-  'p', 'div', 'br', 'hr',
-  'ol', 'ul', 'li',
-  'a', 'span', 'img', 'code', 'pre', 'blockquote',
-  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-  'table', 'thead', 'tbody', 'tr', 'th', 'td',
-  'iframe', 'figure', 'figcaption'
-]);
-const POST_HTML_ATTR_ALLOWLIST = {
-  a:      ['href', 'title', 'target', 'rel'],
-  img:    ['src', 'alt', 'title', 'width', 'height'],
-  span:   ['class'],
-  iframe: ['src', 'title', 'width', 'height', 'allowfullscreen', 'allow', 'loading', 'frameborder', 'referrerpolicy'],
-  table:  ['class'],
-  th:     ['colspan', 'rowspan'],
-  td:     ['colspan', 'rowspan'],
-  figure: ['class'], // pra preservar `class="post-embed"` (evita perder o wrapper no re-save)
-  h1: ['id'], h2: ['id'], h3: ['id'], h4: ['id'], h5: ['id'], h6: ['id']
-};
-// Sufixos de host permitidos pra <iframe src>. Match por endsWith('.'+suffix) OU exact.
-const POST_IFRAME_HOST_ALLOWLIST = [
-  'youtube.com', 'youtube-nocookie.com', 'youtu.be',
-  'vimeo.com', 'player.vimeo.com',
-  'loom.com',
-  'docs.google.com', 'drive.google.com', 'sheets.google.com', 'lookerstudio.google.com',
-  'notion.so', 'notion.site',
-  'miro.com',
-  'figma.com',
-  'airtable.com',
-  'codepen.io', 'codesandbox.io',
-  'canva.com',
-  'onedrive.live.com', 'sharepoint.com'
-];
-function _isAllowedIframeSrc(url) {
-  try {
-    const u = new URL(url, 'https://placeholder.local');
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const host = u.hostname.toLowerCase();
-    return POST_IFRAME_HOST_ALLOWLIST.some(sfx => host === sfx || host.endsWith('.' + sfx));
-  } catch { return false; }
-}
-function sanitizePostHtml(input) {
-  let html = String(input == null ? '' : input);
-  if (html.length > POST_HTML_MAX_LEN) html = html.slice(0, POST_HTML_MAX_LEN);
-  html = html.replace(/<!--[\s\S]*?-->/g, '');
-  // Blocos sempre inseguros — remove ANTES do walk.
-  html = html.replace(/<(script|style|object|embed|link|meta|form|input|button|textarea|select)[\s\S]*?<\/\1>/gi, '');
-  html = html.replace(/<(script|style|object|embed|link|meta|form|input|button|textarea|select)\b[^>]*\/?>/gi, '');
-  // <img>: mesmo tratamento do comment (data: URI vira /uploads).
-  html = html.replace(/<img\b([^>]*)>/gi, (_full, attrs) => {
-    const srcMatch = /\bsrc\s*=\s*"([^"]*)"|\bsrc\s*=\s*'([^']*)'/i.exec(attrs);
-    const src = srcMatch ? (srcMatch[1] || srcMatch[2] || '') : '';
-    let outSrc = '';
-    if (/^data:image\//i.test(src)) {
-      const saved = saveUploadFromDataUri(src, 'post-image');
-      if (saved) outSrc = saved.url;
-    } else if (/^https?:\/\//i.test(src) || src.startsWith('/uploads/')) {
-      outSrc = src;
-    }
-    if (!outSrc) return '';
-    const altMatch = /\balt\s*=\s*"([^"]*)"/i.exec(attrs);
-    const alt = altMatch ? altMatch[1] : '';
-    // Largura definida ao redimensionar no editor — só número em px, limitado.
-    const wMatch = /(?:^|\s)width\s*=\s*["']?(\d{1,4})["']?/i.exec(attrs);
-    const width = wMatch ? Math.min(4000, Math.max(16, Number(wMatch[1]))) : null;
-    return `<img src="${escAttr(outSrc)}" alt="${escAttr(alt)}"${width ? ` width="${width}"` : ''}>`;
-  });
-  // Strip figures `.post-embed` que já vieram de sanitizes anteriores — evita
-  // acumular `<figure><figure>...` a cada re-save de edição. Regex não faz
-  // matching balanceado, então usa contador de <figure>/</figure> ao redor.
-  html = _stripPostEmbedFigures(html);
-  // <iframe>: só com src em host whitelisted. Substitui por wrapper responsivo.
-  // Regex unificado: matcha `<iframe...>content</iframe>` OU `<iframe.../>`
-  // OU `<iframe...>` sem close. Sem 2ª passada — evita re-processar o
-  // <iframe> que acabamos de emitir dentro do wrapper novo.
-  html = html.replace(
-    /<iframe\b([^>]*?)(?:>[\s\S]*?<\/iframe>|\/>)/gi,
-    (_full, attrs) => _sanitizeIframe(attrs)
-  );
-  // Walk das tags restantes.
-  html = html.replace(/<(\/?)\s*([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^>]*)?)\/?>/g, (match, close, tag, rawAttrs) => {
-    const t = tag.toLowerCase();
-    if (!POST_HTML_ALLOWED_TAGS.has(t)) return '';
-    if (close) return `</${t}>`;
-    if (t === 'img' || t === 'iframe') return match; // já tratados acima
-    return `<${t}${_sanitizePostAttrs(t, rawAttrs || '')}>`;
-  });
-  return html.trim();
-}
-/* Remove wrappers `<figure class="post-embed">...<iframe/></figure>` do input
-   (junto com qualquer <figcaption> interno). Extrai o <iframe> nu — o sanitize
-   principal re-envelopa depois. Regex não faz balancing; conto <figure> abre/
-   fecha manualmente pra pegar o par correto mesmo com nesting. */
-function _stripPostEmbedFigures(html) {
-  const re = /<figure\b[^>]*class="[^"]*\bpost-embed\b[^"]*"[^>]*>/gi;
-  const out = [];
-  let last = 0, m;
-  while ((m = re.exec(html)) !== null) {
-    out.push(html.slice(last, m.index));
-    // Encontra o </figure> balanceado a partir do fim da opening tag
-    let i = m.index + m[0].length;
-    let depth = 1;
-    const openRe = /<figure\b/gi, closeRe = /<\/figure>/gi;
-    while (depth > 0 && i < html.length) {
-      openRe.lastIndex = i; closeRe.lastIndex = i;
-      const nextOpen = openRe.exec(html);
-      const nextClose = closeRe.exec(html);
-      if (!nextClose) break; // desbalanceado — deixa como está
-      if (nextOpen && nextOpen.index < nextClose.index) { depth++; i = nextOpen.index + nextOpen[0].length; }
-      else                                              { depth--; i = nextClose.index + nextClose[0].length; }
-    }
-    // Conteúdo entre a opening tag e o </figure> balanceado
-    const inner = html.slice(m.index + m[0].length, i - '</figure>'.length);
-    // Extrai só o iframe (com ou sem fechamento explícito) — descarta figcaption etc.
-    const iframeMatch = inner.match(/<iframe\b[\s\S]*?<\/iframe>|<iframe\b[^>]*\/?>/i);
-    out.push(iframeMatch ? iframeMatch[0] : '');
-    last = i;
-    re.lastIndex = i;
-  }
-  out.push(html.slice(last));
-  return out.join('');
-}
-/* Decodifica entidades HTML — usado antes de re-escapar valores lidos do source
-   via regex (senão dá double-encode: `&amp;` → `&amp;amp;`). */
-function _decodeHtmlEntities(s) {
-  return String(s)
-    .replace(/&amp;/g,  '&')
-    .replace(/&lt;/g,   '<')
-    .replace(/&gt;/g,   '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g,  "'")
-    .replace(/&#x2F;/gi, '/')
-    .replace(/&nbsp;/g, ' ');
-}
-/* Converte URL de embed pra URL "humana" (a de assistir/abrir), pra usar como
-   fallback quando o provider bloqueia o embed (comum em vídeos AO VIVO ou
-   com "permitir incorporação" desativado pelo dono). */
-function _embedToHumanUrl(embedSrc) {
-  try {
-    const u = new URL(embedSrc);
-    const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    // YouTube: /embed/VIDEO_ID → /watch?v=VIDEO_ID
-    if (host === 'youtube.com' || host === 'youtube-nocookie.com' || host === 'youtu.be') {
-      const m = u.pathname.match(/^\/embed\/([\w-]+)/);
-      if (m) return `https://www.youtube.com/watch?v=${m[1]}`;
-    }
-    // Vimeo: player.vimeo.com/video/ID → vimeo.com/ID
-    if (host === 'player.vimeo.com') {
-      const m = u.pathname.match(/^\/video\/(\d+)/);
-      if (m) return `https://vimeo.com/${m[1]}`;
-    }
-    // Loom: loom.com/embed/ID → loom.com/share/ID
-    if (host === 'loom.com') {
-      const m = u.pathname.match(/^\/embed\/([\w-]+)/);
-      if (m) return `https://www.loom.com/share/${m[1]}`;
-    }
-    // Google Docs/Sheets/Slides: /preview → /view (só remove o /preview no fim)
-    if (host === 'docs.google.com') return embedSrc.replace(/\/preview(\?.*)?$/, '/view$1');
-    // Demais providers: retorna a própria src (é a página normal)
-    return embedSrc;
-  } catch { return embedSrc; }
-}
-function _sanitizeIframe(rawAttrs) {
-  const srcMatch = /\bsrc\s*=\s*"([^"]*)"|\bsrc\s*=\s*'([^']*)'/i.exec(rawAttrs || '');
-  const rawSrc = srcMatch ? (srcMatch[1] || srcMatch[2] || '') : '';
-  const src = _decodeHtmlEntities(rawSrc);
-  if (!src || !_isAllowedIframeSrc(src)) return '';
-  const titleMatch = /\btitle\s*=\s*"([^"]*)"|\btitle\s*=\s*'([^']*)'/i.exec(rawAttrs);
-  const rawTitle = titleMatch ? (titleMatch[1] || titleMatch[2] || '') : '';
-  const title = _decodeHtmlEntities(rawTitle) || 'Conteúdo incorporado';
-  const fallbackUrl = _embedToHumanUrl(src);
-  // Wrapper com aspect-ratio 16:9 responsivo + fallback link. `figcaption`
-  // aparece sempre — se o embed carregar OK a pessoa ignora, se travar
-  // (ex.: YouTube AO VIVO com "permitir incorporação" desativado pelo dono)
-  // o link vira o caminho de saída.
-  return `<figure class="post-embed">
-    <iframe src="${escAttr(src)}" title="${escAttr(title)}" loading="lazy" allowfullscreen allow="autoplay; encrypted-media; picture-in-picture; fullscreen"></iframe>
-    <figcaption><a href="${escAttr(fallbackUrl)}" target="_blank" rel="noopener noreferrer">Abrir no serviço original ↗</a></figcaption>
-  </figure>`;
-}
-function _sanitizePostAttrs(tag, raw) {
-  const allowed = POST_HTML_ATTR_ALLOWLIST[tag];
-  if (!allowed) return '';
-  const out = [];
-  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    const name = m[1].toLowerCase();
-    if (!allowed.includes(name)) continue;
-    if (name.startsWith('on')) continue;
-    // Regex lê o valor JÁ HTML-encoded do source (ex.: `href="a&amp;b"` → val = `a&amp;b`).
-    // Decodifica antes de re-encodar (escAttr) pra não acumular `&amp;amp;` a cada save.
-    // Isso é crítico pra URLs com query strings (`?a=1&b=2`) — que somos praticamente
-    // todos os embeds (Loom, Figma, YouTube com params, etc.).
-    const val = _decodeHtmlEntities(m[2] !== undefined ? m[2] : m[3]);
-    if ((name === 'href' || name === 'src') && /^\s*javascript:/i.test(val)) continue;
-    if (tag === 'a' && name === 'target' && val !== '_blank') continue;
-    if (tag === 'a' && name === 'rel' && !/^(noopener|noreferrer|(noopener\s+noreferrer))$/.test(val)) continue;
-    out.push(` ${name}="${escAttr(val)}"`);
-  }
-  if (tag === 'a' && out.some(a => a.includes('target="_blank"')) && !out.some(a => a.includes('rel='))) {
-    out.push(' rel="noopener noreferrer"');
-  }
-  return out.join('');
 }
 
 /* Registra um evento no histórico da demanda */
@@ -10183,7 +9980,7 @@ app.post('/api/demands', requireAuth, (req, res) => {
   // como data URIs; sanitizer converte pra /uploads e o valor final fica em KB.
   // Depois de sanitizar, aplica cap de 500 KB no HTML final (texto + URLs curtas).
   const rawDesc = (useDefaultDesc ? String(flow.defaultDescription) : String(b.description || '')).slice(0, 60 * 1024 * 1024);
-  const initialDesc = sanitizeCommentHtml(rawDesc).slice(0, 500 * 1024);
+  const initialDesc = sanitizeCommentHtml(rawDesc, 500 * 1024);
   // Checklist inicial: explicit list > flow.defaultChecklist > [].
   // Valida o responsável de um item de checklist: precisa ser usuário ativo com
   // acesso ao workspace do projeto; caso contrário vira null.
@@ -10413,7 +10210,7 @@ app.put('/api/demands/:id', requireAuth, (req, res) => {
   if (typeof b.description === 'string') {
     // 60 MB pra caber múltiplos prints (data: URIs); sanitizeCommentHtml converte
     // pra /uploads e o final vira KB (texto + URLs curtas).
-    const nextDesc = sanitizeCommentHtml(b.description.slice(0, 60 * 1024 * 1024)).slice(0, 500 * 1024);
+    const nextDesc = sanitizeCommentHtml(b.description, 500 * 1024);
     if (nextDesc !== d.description) {
       d.description = nextDesc;
       addHistory(d, req.user.id, 'description_changed', null);
@@ -15786,6 +15583,19 @@ if (require.main === module) {
             const user = db.users.find(u => u.id === userId);
             if (user && emailEnforced() && !emailLinked(user)) return false;
             return !!user && user.active !== false && writerCanRead(user, doc);
+          });
+        },
+        // Quem pode o quê, conferido a cada alteração recebida: 'write' edita,
+        // 'comment' só marca trechos de comentário, 'read' só recebe.
+        // null = perdeu o acesso com o documento aberto.
+        access(docId, userId) {
+          const doc = (rawDb.writerDocuments || []).find(d => d.id === docId);
+          const orgId = doc && tenancy.wsOrgId(doc.workspaceId);
+          if (!orgId || orgPlan(tenancy.orgById(orgId)).readOnly) return null;
+          return tenancy.run(orgId, () => {
+            const user = db.users.find(u => u.id === userId);
+            if (!user || user.active === false || !writerCanRead(user, doc)) return null;
+            return writerCanWrite(user, doc) ? 'write' : writerCanComment(user, doc) ? 'comment' : 'read';
           });
         },
         // Carrega snapshot Yjs prévio (base64 em db)

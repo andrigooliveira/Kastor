@@ -54,6 +54,7 @@ class Room {
     this.awareness.setLocalState(null);
     this.conns = new Set();
     this.onPersist = opts.onPersist || (() => {});
+    this.access = opts.access;
     this.dirty = false;
     this.persistTimer = null;
 
@@ -117,6 +118,16 @@ class Room {
       const dec = decoding.createDecoder(new Uint8Array(data));
       const type = decoding.readVarUint(dec);
       if (type === MSG_SYNC) {
+        // Passo 1 só pede o estado (leitura). O resto traz alteração: confere a
+        // permissão a cada uma, porque ela pode mudar com o documento aberto.
+        if (decoding.peekVarUint(dec) !== syncProtocol.messageYjsSyncStep1) {
+          const access = this.access(this.docId, conn._userId);
+          if (!access) { conn.close(4003, 'sem acesso'); return; }
+          if (access !== 'write') {
+            if (access === 'comment') this._applyCommentOnly(conn, dec);
+            return;
+          }
+        }
         const enc = encoding.createEncoder();
         encoding.writeVarUint(enc, MSG_SYNC);
         // readSyncMessage aplica step2/updates no doc e escreve resposta em enc
@@ -133,6 +144,21 @@ class Room {
     } catch (e) {
       console.warn('[docs-rt] onMessage error:', e.message);
     }
+  }
+
+  /* Comentarista: aceita só se a única diferença for a marca de comentário.
+     Testa numa cópia; qualquer outra mudança no texto é descartada. */
+  _applyCommentOnly(conn, dec) {
+    decoding.readVarUint(dec);
+    const update = decoding.readVarUint8Array(dec);
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(this.doc));
+    const before = docShape(copy), types = copy.share.size;
+    Y.applyUpdate(copy, update);
+    // Pendente = depende de algo que o servidor não tem; aplicaria mais tarde.
+    const ok = !copy.store.pendingStructs && !copy.store.pendingDs && copy.share.size === types && docShape(copy) === before;
+    copy.destroy();
+    if (ok) Y.applyUpdate(this.doc, update, conn);
   }
 
   remove(conn) {
@@ -176,6 +202,26 @@ class Room {
   }
 }
 
+/* Conteúdo do documento sem as marcas de comentário, pra comparar. */
+function docShape(doc) {
+  const sorted = o => Object.entries(o || {}).filter(([k]) => k !== 'kastorComment').sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  const walk = n => {
+    if (n instanceof Y.XmlText) {
+      const runs = [];
+      for (const op of n.toDelta()) {
+        const key = JSON.stringify(sorted(op.attributes));
+        const last = runs[runs.length - 1];
+        if (last && last[0] === key && typeof op.insert === 'string' && typeof last[1] === 'string') last[1] += op.insert;
+        else runs.push([key, op.insert]);
+      }
+      return runs;
+    }
+    if (n instanceof Y.XmlElement) return [n.nodeName, sorted(n.getAttributes()), n.toArray().map(walk)];
+    return String(n);
+  };
+  return JSON.stringify(doc.getXmlFragment('default').toArray().map(walk));
+}
+
 /* Carrega os módulos ESM uma vez (é assíncrono). */
 async function loadModules() {
   if (Y) return;
@@ -203,15 +249,17 @@ async function setup(httpServer, opts = {}) {
     authenticate,
     // (docId, userId) => boolean — checa permissão
     canAccess,
+    // (docId, userId) => 'write' | 'comment' | 'read' | null — o que pode enviar
+    access,
     // async (docId) => Uint8Array|null — carrega snapshot Yjs prévio
     loadInitialState,
     // (docId, updateBytes) => void — persiste (chamado com throttle)
     onPersist,
-    // Outros tipos de sala: { decks: { canAccess, loadInitialState, onPersist } }.
+    // Outros tipos de sala: { decks: { canAccess, access, loadInitialState, onPersist } }.
     // loadInitialState(id, Y) recebe o Yjs pra poder montar o estado inicial.
     kinds: extraKinds = {}
   } = opts;
-  const kinds = { docs: { canAccess, loadInitialState, onPersist }, ...extraKinds };
+  const kinds = { docs: { canAccess, access, loadInitialState, onPersist }, ...extraKinds };
   const kindRe = new RegExp('^\\/rt\\/(' + Object.keys(kinds).join('|') + ')\\/([a-f0-9-]+)$', 'i');
 
   const wss = new WebSocketServer({ noServer: true });
@@ -250,7 +298,7 @@ async function setup(httpServer, opts = {}) {
     const key = kind === 'docs' ? docId : kind + ':' + docId;
     let room = rooms.get(key);
     if (!room) {
-      room = new Room(docId, { onPersist: h.onPersist, key });
+      room = new Room(docId, { onPersist: h.onPersist, access: h.access, key });
       rooms.set(key, room);
       // Reidrata do snapshot persistido. Quem conectar enquanto isso espera
       // (room.ready): senão sincroniza com a sala vazia, o cliente semeia o
@@ -282,4 +330,4 @@ async function setup(httpServer, opts = {}) {
   };
 }
 
-module.exports = { setup };
+module.exports = { setup, Room, loadModules };

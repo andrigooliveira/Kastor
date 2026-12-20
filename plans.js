@@ -157,8 +157,8 @@ function setupPlanRoutes(app, { plans, requireConsole, audit, getDb, saveEntity 
   // Quem usa o plano: organizações nele (org.plan) e assinaturas que apontam pra ele.
   function usage(id) {
     const orgs = (db.organizations || []).filter(o => !o.deletedAt);
-    const onPlan = orgs.filter(o => o.plan && o.plan.id === id).length;
-    const subs = orgs.filter(o => { const b = o.billing; return b && b.status !== 'canceled' && (b.planId === id || b.nextPlanId === id || (b.pending && b.pending.planId === id)); }).length;
+    const onPlan = orgs.filter(o => o.plan && (o.plan.id === id || (o.plan.steps || []).some(s => s.id === id))).length;
+    const subs = orgs.filter(o => { const b = o.billing; return b && b.status !== 'canceled' && (b.planId === id || b.nextPlanId === id || (b.upgrade && b.upgrade.planId === id) || (b.pending && b.pending.planId === id)); }).length;
     return { orgs: onPlan, subscriptions: subs, inUse: onPlan + subs > 0 };
   }
   const view = (p) => ({ ...p, usage: usage(p.id) });

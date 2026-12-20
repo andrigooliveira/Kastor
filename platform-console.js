@@ -78,7 +78,7 @@ module.exports = function setupConsole(app, deps) {
   const trialPlanOf = () => plans.find(isTrial);
   const {
     store, auth, saveEntity, removeEntity, uid, nowISO, notDeleted,
-    makeRateLimit, clientIp, parseCookies, isHttpsRequest, isValidEmail,
+    makeRateLimit, makeAccountLimit, clientIp, parseCookies, isHttpsRequest, isValidEmail,
     mailEnabled, sendEmail, emailTpl, appBaseUrl, uploadsDir, buildSha, integrations, publicDir, mailIn
   } = deps;
 
@@ -252,6 +252,7 @@ module.exports = function setupConsole(app, deps) {
 
   /* ── Limites ── */
   const rlLogin = makeRateLimit(new Map(), 5, 'tentativas');
+  const accountLimit = makeAccountLimit(20, 15 * 60 * 1000);
   const rlVerify = makeRateLimit(new Map(), 10, 'tentativas');
   const rlSetup = makeRateLimit(new Map(), 5, 'tentativas', clientIp, 10 * 60 * 1000);
   const rlRequest = makeRateLimit(new Map(), 5, 'pedidos', clientIp, 10 * 60 * 1000);
@@ -277,10 +278,18 @@ module.exports = function setupConsole(app, deps) {
   app.post('/api/console/login', rlLogin, async (req, res) => {
     const { email, password } = req.body || {};
     const admin = db.platformAdmins.find(a => a.email === normEmail(email) && a.active !== false && a.passwordSetAt);
+    const key = normEmail(email).slice(0, 200);
+    const wait = admin && admin.lastLoginIp === clientIp(req) ? 0 : accountLimit.retryAfter(key);
+    if (wait) {
+      res.set('Retry-After', String(wait));
+      return res.status(429).json({ error: `Muitas tentativas nesta conta. Aguarde ${Math.ceil(wait / 60)} min.`, retryAfter: wait });
+    }
     if (!admin || !auth.verifyPassword(admin.id, password)) {
+      accountLimit.fail(key);
       audit(req, 'login_failed', { email: normEmail(email).slice(0, 120) }, admin || null);
       return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     }
+    accountLimit.clear(key);
     if (admin.twoFactorExempt) {
       startSession(req, res, admin);
       audit(req, 'login', { via: 'default_account' }, admin);

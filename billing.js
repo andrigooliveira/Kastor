@@ -29,8 +29,12 @@
 
    Trocas:
      - plano no mesmo ciclo e forma de pagamento: muda o valor da assinatura
-       (vale na próxima cobrança). Subir libera os limites na hora; descer
-       vale a partir do próximo pagamento e só se o uso couber no plano novo;
+       (vale na próxima cobrança). Subir no meio do período pago gera uma
+       cobrança avulsa da diferença proporcional, e os limites sobem quando
+       ela é paga (no teste grátis, sobem na hora); descer vale a partir do
+       próximo pagamento e só se o uso couber no plano novo;
+     - fatura paga adiantada com outro plano: ele só começa no fim do período
+       que já estava pago (org.plan.steps);
      - ciclo ou forma de pagamento: cria uma assinatura nova que começa no
        fim do período já pago e apaga a antiga.
 
@@ -253,7 +257,9 @@ module.exports = function setupBilling(app, deps) {
       pending: publicPending(b.pending),
       pendingInvoiceUrl: b.pendingInvoiceUrl || null,
       paidUntil: plan.paidUntil || null, graceEndsAt: plan.graceEndsAt || null, overdue: !!plan.overdue, canceled: !!plan.canceled,
-      lastPaymentAt: b.lastPaymentAt || null
+      lastPaymentAt: b.lastPaymentAt || null,
+      nextPlan: plan.next || null,
+      upgrade: upgradeLive(org) ? { planId: b.upgrade.planId, value: b.upgrade.value, url: b.upgrade.url, createdAt: b.upgrade.createdAt } : null
     };
   }
   function maskDoc(d) { return d.length === 14 ? `${d.slice(0, 2)}.***.***/${d.slice(8, 12)}-${d.slice(12)}` : `***.${d.slice(3, 6)}.***-${d.slice(9)}`; }
@@ -272,10 +278,109 @@ module.exports = function setupBilling(app, deps) {
     return ymdBr(Math.max(...candidates) + 60e3);
   }
 
+  /* ── Subir de plano no meio do período pago ──
+     Quem já pagou o período e quer um plano maior paga a diferença
+     proporcional ao que falta (cobrança avulsa no Asaas, b.upgrade). O plano
+     só muda quando essa cobrança é paga.
+     org.plan.steps = [{ id, cycle, from }]: plano já pago que começa depois
+     (próxima fatura paga adiantada); até `from` vale o atual. */
+  const UPGRADE_REF = 'upgrade:';
+  const UPGRADE_MIN = 5; // o Asaas não cobra menos que R$ 5: abaixo disso, libera direto
+  const usersOf = (id) => { const p = planById(id); return !p ? 0 : p.users == null ? Infinity : p.users; };
+  const futureSteps = (org) => ((org.plan && org.plan.steps) || []).filter(s => Date.parse(s.from) > Date.now());
+  // Diferença entre o plano `planId` e o que já está pago, de agora até o "pago até".
+  function upgradeCharge(org, planId) {
+    const b = org.billing, plan = orgPlan(org);
+    if (!b || !(b.paidPayments || []).length) return 0; // ainda no teste grátis: nada pago, nada a completar
+    const until = Date.parse(plan.paidUntil), paidFrom = Date.parse(org.plan.paidFrom) || 0;
+    const steps = futureSteps(org);
+    const started = ((org.plan && org.plan.steps) || []).filter(s => !steps.includes(s)).pop();
+    const parts = [{ id: plan.id, cycle: (started || org.plan).cycle || b.cycle, from: Math.max(Date.now(), paidFrom) },
+      ...steps.map(s => ({ id: s.id, cycle: s.cycle || b.cycle, from: Date.parse(s.from) }))];
+    let total = 0;
+    parts.forEach((s, i) => {
+      const end = parts[i + 1] ? parts[i + 1].from : until;
+      const months = CYCLES[s.cycle] || 1;
+      const ymd = ymdBr(end);
+      const cycleDays = (Date.parse(ymd) - Date.parse(addMonths(ymd, -months))) / DAY;
+      const days = Math.floor((end - s.from) / DAY); // só dias inteiros
+      const diff = (priceFor(org, planId, s.cycle) || 0) - (priceFor(org, s.id, s.cycle) || 0);
+      if (diff > 0 && days > 0) total += diff * days / cycleDays;
+    });
+    return Math.round(total * 100) / 100;
+  }
+  // A cobrança vale só pro período em que foi feita.
+  function upgradeLive(org) {
+    const u = org.billing && org.billing.upgrade;
+    const plan = u && orgPlan(org);
+    return !!(u && !plan.canceled && plan.paidUntil === u.until && Date.parse(u.until) > Date.now());
+  }
+  function applyUpgrade(org, planId, by) {
+    const b = org.billing, cur = orgPlan(org).id;
+    const started = (org.plan.steps || []).filter(s => Date.parse(s.from) <= Date.now()).pop();
+    const steps = futureSteps(org).map(s => (usersOf(s.id) < usersOf(planId) ? { ...s, id: planId } : s));
+    org.plan = { ...org.plan, id: planId, changedAt: nowISO(), changedBy: by };
+    if (started && started.cycle) org.plan.cycle = started.cycle;
+    if (steps.length) org.plan.steps = steps; else delete org.plan.steps;
+    b.planId = planId; b.nextPlanId = null; b.upgrade = null;
+    logEvent(b, { event: 'plan_changed', detail: `${planName(cur)} → ${planName(planId)}` });
+  }
+  // Valor da assinatura = plano e ciclo que ela vai cobrar daqui pra frente.
+  async function pushSubscription(org, planId) {
+    const b = org.billing;
+    const value = priceFor(org, planId, b.cycle);
+    await asaas('PUT', '/subscriptions/' + b.subscriptionId, {
+      value, updatePendingPayments: true,
+      description: `reWork ${planName(planId)} · ${b.cycle === 'YEARLY' ? 'anual' : 'mensal'} · ${org.name}`.slice(0, 250)
+    });
+    b.value = value; b.syncAt = null;
+  }
+  // Diferença paga, mas o Asaas não aceitou o valor novo da assinatura: tenta de novo depois.
+  async function retrySync(org) {
+    const b = org.billing;
+    if (!b || !b.syncAt || Date.parse(b.syncAt) > Date.now() || !b.subscriptionId || b.status === 'canceled') return;
+    b.syncAt = new Date(Date.now() + 5 * 60e3).toISOString();
+    try { await pushSubscription(org, b.nextPlanId || b.planId); }
+    catch (e) { console.warn('[billing] valor da assinatura', org.id, e.message); }
+    saveEntity('organizations', org);
+  }
+  // Apaga a cobrança da diferença que não vale mais. `strict`: erro interrompe a troca.
+  async function dropUpgrade(org, strict) {
+    const u = org.billing && org.billing.upgrade;
+    if (!u) return;
+    try { await asaas('DELETE', '/payments/' + u.paymentId); }
+    catch (e) {
+      if (e.asaasStatus !== 404) {
+        console.warn('[billing] não apagou a cobrança da diferença', u.paymentId, e.message);
+        if (strict) throw e;
+      }
+    }
+    if (org.billing.upgrade === u) org.billing.upgrade = null;
+  }
+  async function onUpgradePaid(org, p) {
+    const b = org.billing;
+    if (b.paidPayments.includes(p.id)) return;
+    const u = b.upgrade;
+    const ok = u && u.paymentId === p.id && upgradeLive(org);
+    b.paidPayments.unshift(p.id); if (b.paidPayments.length > 36) b.paidPayments.length = 36;
+    if (!ok) {
+      // Pagou uma cobrança que já não valia: fica registrado pro console resolver.
+      if (u && u.paymentId === p.id) b.upgrade = null;
+      logEvent(b, { event: 'upgrade_late', paymentId: p.id, value: p.value });
+      return;
+    }
+    logEvent(b, { event: 'upgrade_paid', paymentId: p.id, value: p.value, detail: planName(u.planId) });
+    applyUpgrade(org, u.planId, 'Asaas');
+    b.lastPaymentAt = nowISO();
+    b.syncAt = nowISO();
+    await retrySync(org);
+  }
+
   /* Liga a assinatura criada à organização (Pix/boleto na hora; cartão
      quando o Asaas avisa que a assinatura do checkout foi criada). */
   async function adoptSubscription(org, sub, intent) {
     const b = ensureBilling(org);
+    await dropUpgrade(org);
     const oldId = b.subscriptionId && b.subscriptionId !== sub.id ? b.subscriptionId : null;
     const oldAuth = b.pixAuth && b.pixAuth.id && b.pixAuth.id !== intent.authorizationId ? b.pixAuth.id : null;
     b.subscriptionId = sub.id;
@@ -300,7 +405,7 @@ module.exports = function setupBilling(app, deps) {
     // Assinou durante o teste: o plano escolhido vale já, até o fim do teste
     // (a primeira cobrança vence nesse dia).
     if (inTrial) {
-      org.plan = { id: intent.planId, paidUntil: p.trialEndsAt, source: 'billing', changedAt: nowISO(), changedBy: 'Assinatura' };
+      org.plan = { id: intent.planId, cycle: intent.cycle, paidUntil: p.trialEndsAt, source: 'billing', changedAt: nowISO(), changedBy: 'Assinatura' };
     } else if (paidAhead) {
       // Troca de ciclo/forma, ou assinou de novo antes do fim do pago: o plano
       // atual segue até lá e a cancelada volta a valer (com carência).
@@ -346,8 +451,10 @@ module.exports = function setupBilling(app, deps) {
   function onPaid(org, p, over) {
     const b = ensureBilling(org);
     if (b.paidPayments.includes(p.id)) return false;
+    const firstPayment = !b.paidPayments.length;
     b.paidPayments.unshift(p.id); if (b.paidPayments.length > 36) b.paidPayments.length = 36;
-    const months = CYCLES[over ? over.cycle : b.cycle] || 1;
+    const cycle = over ? over.cycle : b.cycle;
+    const months = CYCLES[cycle] || 1;
     const due = String((over && over.from) || p.dueDate || ymdBr()).slice(0, 10);
     const end = endOfCycle(due, months);
     const cur = org.plan && org.plan.source === 'billing' && org.plan.paidUntil ? org.plan.paidUntil : null;
@@ -355,7 +462,19 @@ module.exports = function setupBilling(app, deps) {
     const planId = (over && over.planId) || b.nextPlanId || b.planId || (org.plan && org.plan.id);
     b.planId = planId; b.nextPlanId = null;
     b.status = 'active'; b.lastPaymentAt = nowISO(); b.pendingInvoiceUrl = null;
-    org.plan = { id: planId, paidUntil, source: 'billing', changedAt: nowISO(), changedBy: 'Asaas' };
+    // Período novo: a cobrança da diferença do período anterior não vale mais.
+    if (b.upgrade) dropUpgrade(org).then(() => saveEntity('organizations', org));
+    const next = { id: planId, cycle, paidUntil, source: 'billing', changedAt: nowISO(), changedBy: 'Asaas' };
+    if (cur && Date.parse(cur) > Date.now()) {
+      // Pagou adiantado: até o fim do que já estava pago, segue o plano de antes.
+      const steps = (org.plan.steps || []).slice();
+      const last = steps[steps.length - 1] || org.plan;
+      if (last.id !== planId || (last.cycle && last.cycle !== cycle)) steps.push({ id: planId, cycle, from: cur });
+      next.id = org.plan.id; next.cycle = org.plan.cycle || (last.id === planId ? cycle : null);
+      if (steps.length) next.steps = steps;
+      if (firstPayment) next.paidFrom = cur; else if (org.plan.paidFrom) next.paidFrom = org.plan.paidFrom;
+    }
+    org.plan = next;
     logEvent(b, { event: 'paid', paymentId: p.id, value: p.value, detail: `pago até ${paidUntil.slice(0, 10)}` });
     return true;
   }
@@ -383,6 +502,14 @@ module.exports = function setupBilling(app, deps) {
     if (ev.id && b.events.includes(ev.id)) return 'duplicate';
     if (ev.id) { b.events.unshift(ev.id); if (b.events.length > 100) b.events.length = 100; }
     const e = ev.event;
+    if (payment && ((b.upgrade && b.upgrade.paymentId === payment.id) || String(payment.externalReference || '').startsWith(UPGRADE_REF))) {
+      // Cobrança da diferença: nunca estende o "pago até".
+      if (e === 'PAYMENT_CONFIRMED' || e === 'PAYMENT_RECEIVED') await onUpgradePaid(org, payment);
+      else if (e === 'PAYMENT_DELETED' && b.upgrade && b.upgrade.paymentId === payment.id) b.upgrade = null;
+      else if (e === 'PAYMENT_REFUNDED' || e === 'PAYMENT_CHARGEBACK_REQUESTED') logEvent(b, { event: e === 'PAYMENT_REFUNDED' ? 'refunded' : 'chargeback', paymentId: payment.id, value: payment.value });
+      saveEntity('organizations', org);
+      return 'ok';
+    }
     // Assinatura do checkout de cartão chegou: liga à organização.
     const adoptCard = async (subId, value) => {
       if (!b.pending || b.pending.method !== 'CREDIT_CARD' || b.subscriptionId === subId) return;
@@ -484,6 +611,7 @@ module.exports = function setupBilling(app, deps) {
     const b = org.billing;
     // Assinatura no cartão sem bandeira/final guardados: busca no Asaas (no máximo 1x por hora).
     if (enabled() && b && b.method === 'CREDIT_CARD' && b.subscriptionId && !b.card && (!b.cardCheckedAt || Date.now() - Date.parse(b.cardCheckedAt) > 3600e3)) refreshCard(org);
+    if (enabled()) retrySync(org);
     res.json({
       enabled: enabled(), sandbox: cfg().env === 'sandbox',
       canManage: !!req.user.isOwner,
@@ -703,6 +831,7 @@ module.exports = function setupBilling(app, deps) {
   });
 
   // Troca de plano mantendo ciclo e forma de pagamento.
+  const _planBusy = new Set();
   app.post('/api/billing/plan', requireAuth, ownerOnly, async (req, res) => {
     if (!enabled()) return res.status(503).json({ error: 'O pagamento ainda não está disponível.' });
     const org = req.org;
@@ -714,26 +843,52 @@ module.exports = function setupBilling(app, deps) {
     if (planId === current) return res.json({ billing: publicBilling(org) });
     // O valor do Pix Automático fica na autorização do banco: plano novo pede autorização nova.
     if (b.method === 'PIX_AUTOMATIC') return res.status(409).json({ error: 'Com Pix Automático, mudar de plano pede uma nova autorização no banco.', code: 'reauthorize' });
-    const up = (planById(planId).users || 0) > ((planById(b.planId) || {}).users || 0);
-    if (!up) { const err = checkFits(org, planId); if (err) return res.status(400).json({ error: err }); }
-    const value = priceFor(org, planId, b.cycle);
+    const plan = orgPlan(org);
+    const { paidUntil } = plan;
+    const paidAhead = !!paidUntil && Date.parse(paidUntil) > Date.now();
+    // Com período pago, compara com o plano que vale hoje, não com o da próxima fatura.
+    const nowId = paidAhead ? plan.id : b.planId;
+    const up = usersOf(planId) > usersOf(nowId);
+    if (usersOf(planId) < usersOf(nowId)) { const err = checkFits(org, planId); if (err) return res.status(400).json({ error: err }); }
+    const charge = up && paidAhead ? upgradeCharge(org, planId) : 0;
+    const mustPay = charge >= UPGRADE_MIN;
+    if ((req.body || {}).preview) return res.json({ charge: mustPay ? charge : 0, until: paidUntil || null, immediate: paidAhead && (up || planId === nowId) });
+    if (_planBusy.has(org.id)) return res.status(409).json({ error: 'Já tem uma troca de plano em andamento. Tente de novo em instantes.' });
+    _planBusy.add(org.id);
     try {
-      await asaas('PUT', '/subscriptions/' + b.subscriptionId, {
-        value, updatePendingPayments: true,
-        description: `reWork ${planName(planId)} · ${b.cycle === 'YEARLY' ? 'anual' : 'mensal'} · ${org.name}`.slice(0, 250)
-      });
-    } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
-    b.value = value;
-    if (up) {
-      // Sobe na hora; o valor novo vale a partir da próxima cobrança.
-      b.planId = planId; b.nextPlanId = null;
-      if (org.plan) org.plan = { ...org.plan, id: planId, changedAt: nowISO(), changedBy: req.user.name };
-    } else {
-      b.nextPlanId = planId; // desce no próximo pagamento
-    }
-    logEvent(b, { event: 'plan_changed', detail: `${planName(current)} → ${planName(planId)}${up ? '' : ' (na próxima cobrança)'}` });
-    saveEntity('organizations', org);
-    res.json({ billing: publicBilling(org), plan: orgPlan(org) });
+      if (mustPay) {
+        // Mesma cobrança de hoje: devolve a que já existe.
+        const open = upgradeLive(org) && b.upgrade.planId === planId && b.upgrade.value <= charge + 0.01 + charge * 0.05 && Date.now() - Date.parse(b.upgrade.createdAt) < DAY;
+        if (!open) {
+          await dropUpgrade(org, true);
+          const pay = await asaas('POST', '/payments', {
+            customer: b.customerId, billingType: 'UNDEFINED', value: charge, dueDate: ymdBr(),
+            description: `reWork ${planName(nowId)} → ${planName(planId)} · diferença até ${ymdBr(Date.parse(paidUntil)).split('-').reverse().join('/')} · ${org.name}`.slice(0, 250),
+            externalReference: UPGRADE_REF + org.id
+          });
+          b.upgrade = { paymentId: pay.id, url: pay.invoiceUrl || null, planId, value: charge, until: paidUntil, createdAt: nowISO() };
+          logEvent(b, { event: 'upgrade_charge', paymentId: pay.id, value: charge, detail: `${planName(nowId)} → ${planName(planId)}` });
+          saveEntity('organizations', org);
+        }
+        return res.json({ kind: 'invoice', url: b.upgrade.url, value: b.upgrade.value, billing: publicBilling(org), plan: orgPlan(org) });
+      }
+      await dropUpgrade(org, true);
+      await pushSubscription(org, planId);
+      if (up && paidAhead) {
+        applyUpgrade(org, planId, req.user.name);
+      } else {
+        if (paidAhead && planId === nowId) { b.planId = planId; b.nextPlanId = null; } // desistiu da troca agendada
+        // Nada pago ainda: só troca o que a fatura em aberto vai liberar. Quem
+        // mexe em org.plan é o pagamento confirmado (onPaid).
+        else if (!paidUntil) { b.planId = planId; b.nextPlanId = null; }
+        else b.nextPlanId = planId; // desce (ou sobe, se está em atraso) no próximo pagamento
+        logEvent(b, { event: 'plan_changed', detail: `${planName(current)} → ${planName(planId)} (no próximo pagamento)` });
+      }
+      saveEntity('organizations', org);
+      res.json({ billing: publicBilling(org), plan: orgPlan(org) });
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.message });
+    } finally { _planBusy.delete(org.id); }
   });
 
   app.post('/api/billing/cancel', requireAuth, ownerOnly, async (req, res) => {
@@ -746,6 +901,7 @@ module.exports = function setupBilling(app, deps) {
     } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
     if (b.pending && b.pending.method === 'PIX_AUTOMATIC') dropOld(null, b.pending.authorizationId);
     if (b.pixAuth) b.pixAuth.status = 'CANCELLED';
+    await dropUpgrade(org);
     b.status = 'canceled'; b.canceledAt = nowISO(); b.pending = null; b.nextPlanId = null;
     b.cancelReason = String((req.body || {}).reason || '').slice(0, 500) || null;
     if (org.plan && org.plan.source === 'billing') org.plan = { ...org.plan, canceled: true };
@@ -764,6 +920,14 @@ module.exports = function setupBilling(app, deps) {
       if (b.status === 'pending' && !hasSubscription(b)) b.status = 'none';
       saveEntity('organizations', org);
     }
+    res.json({ billing: publicBilling(org) });
+  });
+
+  // Desiste de subir de plano: apaga a cobrança da diferença.
+  app.post('/api/billing/upgrade/discard', requireAuth, ownerOnly, async (req, res) => {
+    const org = req.org;
+    try { await dropUpgrade(org, true); } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
+    saveEntity('organizations', org);
     res.json({ billing: publicBilling(org) });
   });
 

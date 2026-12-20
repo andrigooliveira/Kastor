@@ -714,6 +714,8 @@ module.exports = function setupDecks(app, deps) {
         return !!user && user.active !== false && deps.userAllowed(user) && canRead(user, d);
       });
     },
+    // Quem abre uma apresentação também edita; aqui só cai quem perdeu o acesso.
+    access(deckId, userId) { return rt.canAccess(deckId, userId) ? 'write' : null; },
     loadInitialState(deckId, Y) {
       const d = (deps.getRawDb().decks || []).find(x => x.id === deckId);
       if (!d) return null;

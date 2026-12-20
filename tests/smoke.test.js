@@ -1437,7 +1437,7 @@ test('Cobrança (Asaas): conectar pelo console, assinar, webhook, trocar plano e
   const http = require('node:http');
   const got = [];
   const subs = {};
-  let nSub = 0;
+  let nSub = 0, nUp = 0;
   let checkoutError = null;
   const fake = http.createServer((rq, rs) => {
     let raw = '';
@@ -1462,6 +1462,8 @@ test('Cobrança (Asaas): conectar pelo console, assinar, webhook, trocar plano e
       if (u === '/pix/automatic/authorizations' && rq.method === 'POST') return send(200, { id: 'auth_1', status: 'CREATED', ...body, payload: '00020126pixcopiaecola', encodedImage: 'iVBORw0KGgo=', immediateQrCode: { ...body.immediateQrCode, expirationDate: '2099-01-01 12:00:00' } });
       if ((m = u.match(/^\/pix\/automatic\/authorizations\/([^/]+)$/))) return send(200, { id: m[1], status: 'CANCELLED' });
       if (u === '/myAccount/commercialInfo/') return send(200, { site: 'https://outro-site.com.br' });
+      if (u === '/payments' && rq.method === 'POST') return send(200, { id: 'pay_up_' + (++nUp), invoiceUrl: 'https://asaas.test/i/up' + nUp, status: 'PENDING', ...body });
+      if (/^\/payments\/[^/?]+$/.test(u) && rq.method === 'DELETE') return send(200, { deleted: true });
       if (u.startsWith('/payments')) return send(200, { data: [{ id: 'pay_sub_1', status: 'RECEIVED', value: 79, dueDate: '2026-01-01', billingType: 'PIX', invoiceUrl: 'https://asaas.test/i/1' }] });
       send(404, { errors: [{ description: 'não achei ' + u }] });
     });
@@ -1509,6 +1511,17 @@ test('Cobrança (Asaas): conectar pelo console, assinar, webhook, trocar plano e
     assert.equal(cust.cpfCnpj, '52998224725');
     assert.equal(cust.externalReference, betaOrgId);
 
+    // Período vencido e fatura em aberto: subir de plano espera o pagamento.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 4 * 864e5;
+    try {
+      const late = await call('POST', '/api/billing/plan', betaCookie, { planId: 'agencia' });
+      assert.equal(late.status, 200, JSON.stringify(late.body));
+      assert.equal(late.body.plan.id, 'essencial', 'vencido não sobe antes de pagar');
+      assert.equal(late.body.billing.nextPlanId, 'agencia');
+      assert.equal((await call('POST', '/api/billing/plan', betaCookie, { planId: 'essencial' })).status, 200);
+    } finally { Date.now = realNow; }
+
     // Webhook: sem token não entra; pagamento confirmado estende o "pago até".
     assert.equal((await webhook({ id: 'evt_x', event: 'PAYMENT_RECEIVED', payment: {} }, 'x'.repeat(64))).status, 401);
     const due = subs.sub_1.nextDueDate;
@@ -1521,10 +1534,38 @@ test('Cobrança (Asaas): conectar pelo console, assinar, webhook, trocar plano e
     assert.ok(Date.parse(org.planInfo.paidUntil) > Date.parse(due) + 27 * 864e5, 'pago por um mês a partir do vencimento');
     assert.equal(org.billingStatus, 'active');
 
-    // Subir de plano: vale na hora; o valor novo vai pra assinatura.
+    // Subir de plano no período pago: cobra a diferença e só libera quando ela é paga.
+    const planNow = async () => (await req('/api/org', { headers: { Cookie: betaCookie } })).body.planInfo;
+    const pv = (await call('POST', '/api/billing/plan', betaCookie, { planId: 'agencia', preview: true })).body;
+    assert.ok(pv.charge > 200 && pv.charge <= 220, 'um mês inteiro pela frente: perto de 299 - 79, veio ' + pv.charge);
+    assert.ok(!got.some(g => g.url === '/payments' && g.method === 'POST'), 'a prévia não cobra');
     const up = await call('POST', '/api/billing/plan', betaCookie, { planId: 'agencia' });
     assert.equal(up.status, 200, JSON.stringify(up.body));
-    assert.equal(up.body.plan.id, 'agencia');
+    assert.equal(up.body.plan.id, 'essencial', 'sem pagar a diferença, não sobe');
+    assert.equal(up.body.url, 'https://asaas.test/i/up1');
+    assert.equal(got.find(g => g.url === '/payments' && g.method === 'POST').body.value, pv.charge);
+    const again = await call('POST', '/api/billing/plan', betaCookie, { planId: 'agencia' });
+    assert.equal(again.body.url, up.body.url, 'clicar de novo não gera outra cobrança');
+    // Trocou pro plano do meio: a cobrança antiga some e, se for paga mesmo assim, não libera nem estende.
+    const mid = await call('POST', '/api/billing/plan', betaCookie, { planId: 'equipe' });
+    assert.ok(mid.body.value < pv.charge);
+    assert.ok(got.some(g => g.url === '/payments/pay_up_1' && g.method === 'DELETE'));
+    const upPaid = (id, n, event = 'PAYMENT_RECEIVED') => webhook({ id: n, event, payment: { id, customer: 'cus_1', value: 1, billingType: 'PIX', externalReference: 'upgrade:' + betaOrgId } });
+    const until0 = (await planNow()).paidUntil;
+    await upPaid('pay_up_1', 'evt_u1');
+    assert.equal((await planNow()).id, 'essencial');
+    await call('POST', '/api/billing/upgrade/discard', betaCookie, {});
+    assert.equal((await req('/api/billing', { headers: { Cookie: betaCookie } })).body.billing.upgrade, null);
+    await call('POST', '/api/billing/plan', betaCookie, { planId: 'agencia' });
+    await upPaid('pay_up_3', 'evt_u2', 'PAYMENT_CONFIRMED');
+    await upPaid('pay_up_3', 'evt_u3');
+    assert.equal((await planNow()).id, 'agencia', 'pagou a diferença: liberou');
+    assert.equal((await planNow()).paidUntil, until0, 'a diferença não estende o período');
+    // Marcar descida e desistir não cobra de novo: o período do maior já está pago.
+    await call('POST', '/api/billing/plan', betaCookie, { planId: 'essencial' });
+    const back = await call('POST', '/api/billing/plan', betaCookie, { planId: 'agencia' });
+    assert.equal(back.body.kind, undefined);
+    assert.equal(back.body.billing.nextPlanId, null);
     assert.equal(got.filter(g => g.url === '/subscriptions/sub_1' && g.method === 'PUT').pop().body.value, 299);
 
     // Atraso: marca, mas não trava antes da carência.
@@ -1619,6 +1660,15 @@ test('Cobrança (Asaas): conectar pelo console, assinar, webhook, trocar plano e
     await webhook({ id: 'evt_pa1', event: 'PAYMENT_RECEIVED', payment: { id: 'pay_pa1', customer: 'cus_1', billingType: 'PIX', value: 79, dueDate: qr.body.coverFrom, status: 'RECEIVED', pixAutomaticAuthorizationId: 'auth_1' } });
     b = (await req('/api/billing', { headers: { Cookie: betaCookie } })).body;
     assert.equal(b.billing.method, 'PIX_AUTOMATIC');
+    assert.equal(b.plan.id, 'agencia', 'pago adiantado: até o fim do que já estava pago, segue o plano de antes');
+    assert.equal(b.billing.nextPlan.id, pa.planId);
+    const goOn = Date.now;
+    Date.now = () => goOn() + (Date.parse(b.billing.nextPlan.from) - goOn()) + 60e3;
+    try {
+      // a sessão de agora não dura até lá: entra de novo
+      const later = await loginFrom('198.18.5.20', 'bia.souza', 'senha-da-bia-1');
+      assert.equal((await req('/api/org', { headers: { Cookie: later } })).body.planInfo.id, pa.planId, 'o plano pago começa no dia certo');
+    } finally { Date.now = goOn; }
     assert.equal(b.billing.pending, null);
     assert.equal(b.billing.planId, 'essencial');
     assert.equal(b.billing.paymentMethod.pixAuto.status, 'CREATED');
@@ -1646,6 +1696,16 @@ test('Cobrança (Asaas): conectar pelo console, assinar, webhook, trocar plano e
     assert.equal(cancel2.status, 200, JSON.stringify(cancel2.body));
     assert.ok(got.some(g => g.url === '/pix/automatic/authorizations/auth_1' && g.method === 'DELETE'));
     assert.ok(got.some(g => g.url === '/subscriptions/sub_pa' && g.method === 'DELETE'));
+
+    // Nunca pagou: gerar a fatura e trocar de plano não libera nada.
+    const planBefore = (await req('/api/org', { headers: { Cookie: admin } })).body.planInfo;
+    assert.equal(planBefore.paidUntil, null);
+    assert.equal((await call('POST', '/api/billing/checkout', admin, { ...pix, planId: 'equipe' })).status, 200);
+    const unpaid = await call('POST', '/api/billing/plan', admin, { planId: 'agencia' });
+    assert.equal(unpaid.status, 200, JSON.stringify(unpaid.body));
+    assert.equal(unpaid.body.billing.planId, 'agencia', 'a fatura em aberto passa a ser do plano novo');
+    assert.deepEqual((await req('/api/org', { headers: { Cookie: admin } })).body.planInfo, planBefore, 'sem pagamento, o plano da organização não muda');
+    assert.equal((await call('POST', '/api/billing/cancel', admin, {})).status, 200);
 
     // Planos (console › Planos): preço de fundador acima de 12 mensalidades é recusado; o resto vale na hora no catálogo.
     const plansList = (await req('/api/console/plans', { headers: { Cookie: consoleCookie } })).body;
@@ -2041,6 +2101,33 @@ test('Agenda: permissão hierárquica Dono > Admin > Moderador > Membro', async 
   assert.equal((await call('PUT', '/api/schedules/' + sModOwn.body.id, eq, { title: 'X' })).status, 403);
   assert.equal((await call('DELETE', '/api/schedules/' + sModOwn.body.id, eq)).status, 403);
 
+  // Mesmo nível não mexe no outro: Admin × Admin, Moderador × Moderador, Membro × Membro
+  const mkUser = async (username, extra) => {
+    const u = await call('POST', '/api/users', owner, { username, password: 'senha-forte-1', name: username, workspaces: [wsId], ...extra });
+    assert.equal(u.status, 201, JSON.stringify(u.body));
+    return { id: u.body.id, cookie: await loginCookie(username, 'senha-forte-1') };
+  };
+  const admin3 = await mkUser('agenda.admin', { isAdmin: true });
+  const mod2 = await mkUser('agenda.mod', { isModerator: true });
+  const eq2 = await mkUser('agenda.equipe', {});
+  assert.equal((await mk(admin3.cookie, uAdmin2.id, 'Bloqueado')).status, 403);
+  assert.equal((await call('PUT', '/api/schedules/' + sAdminByOwner.body.id, admin3.cookie, { title: 'X' })).status, 403);
+  assert.equal((await call('DELETE', '/api/schedules/' + sAdminByOwner.body.id, admin3.cookie)).status, 403);
+  assert.equal((await mk(mod2.cookie, uMod.id, 'Bloqueado')).status, 403);
+  assert.equal((await call('PUT', '/api/schedules/' + sModOwn.body.id, mod2.cookie, { title: 'X' })).status, 403);
+  assert.equal((await mk(eq2.cookie, uEq.id, 'Bloqueado')).status, 403);
+  assert.equal((await call('DELETE', '/api/schedules/' + sEqOwn.body.id, eq2.cookie)).status, 403);
+
+  // Freelancer não mexe em agenda nenhuma, nem na própria; e ninguém acima dele é barrado
+  const free = await mkUser('agenda.free', { isFreelancer: true });
+  assert.equal((await mk(free.cookie, free.id, 'Bloqueado')).status, 403);
+  assert.equal((await mk(free.cookie, uEq.id, 'Bloqueado')).status, 403);
+  assert.equal((await call('PUT', '/api/schedules/' + sEqOwn.body.id, free.cookie, { title: 'X' })).status, 403);
+  const sFreeByMod = await mk(mod, free.id, 'Para freelancer');
+  assert.equal(sFreeByMod.status, 201);
+  assert.equal((await call('DELETE', '/api/schedules/' + sFreeByMod.body.id, free.cookie)).status, 403);
+  assert.equal((await call('DELETE', '/api/schedules/' + sFreeByMod.body.id, mod)).status, 200);
+
   // Limpeza
   for (const b of [sOwner.body, sAdminByOwner.body, sModByOwner.body, sModOwn.body, sEqOwn.body]) {
     await call('DELETE', '/api/schedules/' + b.id, owner);
@@ -2054,4 +2141,44 @@ test('Rate limit: 6ª tentativa errada seguida devolve 429', async () => {
   const r = await postJson('/api/login', { username: 'admin', password: 'mais-uma' });
   assert.equal(r.status, 429);
   assert.ok(r.headers.get('retry-after'), 'esperava header Retry-After');
+});
+
+/* ── Segurança: vínculo do Discord, limite por conta e HTML salvo ── */
+// IP próprio: o limite de login por IP pode ter estourado nos testes de cima.
+const loginFrom = async (ip, username, password) => {
+  const r = await postJson('/api/login', { username, password }, { headers: { 'X-Forwarded-For': ip } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return (r.headers.get('set-cookie') || '').split(';')[0];
+};
+test('Discord: ID digitado serve pra avisos, mas não pra entrar; e ninguém troca o de quem está em outra organização', async () => {
+  const H = { 'Content-Type': 'application/json' };
+  const call = (m, p, cookie, body) => req(p, { method: m, headers: { ...H, Cookie: cookie }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const admin = await loginFrom('198.18.5.9', 'admin', 'admin123');
+  const mk = await call('POST', '/api/users', admin, { username: 'disc.alvo', password: 'senha-forte-1', name: 'Alvo', discordId: '111111111111111111' });
+  assert.equal(mk.status, 201, JSON.stringify(mk.body));
+  assert.equal(mk.body.discordLinked, false, 'criado pelo admin: não libera o login');
+  const up = await call('PUT', '/api/users/' + mk.body.id, admin, { discordId: '222222222222222222' });
+  assert.equal(up.status, 200);
+  assert.equal(up.body.discordId, '222222222222222222');
+  assert.equal(up.body.discordLinked, false);
+  const own = await call('PUT', '/api/me', await loginFrom('198.18.5.9', 'disc.alvo', 'senha-forte-1'), { discordId: '333333333333333333' });
+  assert.equal(own.status, 200);
+  assert.equal(own.body.discordLinked, false);
+});
+
+test('Login: limite por conta vale mesmo trocando de IP, sem barrar quem já entrou daquele IP', async () => {
+  const at = (ip, password) => postJson('/api/login', { username: 'disc.alvo', password }, { headers: { 'X-Forwarded-For': ip } });
+  assert.equal((await at('198.18.5.1', 'senha-forte-1')).status, 200);
+  const got = [];
+  for (let i = 0; i < 22; i++) got.push((await at('198.18.6.' + i, 'errada-errada')).status);
+  assert.deepEqual([got[0], got[19], got[20], got[21]], [401, 401, 429, 429]);
+  assert.equal((await at('198.18.7.7', 'senha-forte-1')).status, 429, 'IP novo espera, mesmo com a senha certa');
+  assert.equal((await at('198.18.5.1', 'senha-forte-1')).status, 200, 'IP conhecido entra');
+});
+
+test('HTML: código escondido em post não é gravado', async () => {
+  const admin = await loginFrom('198.18.5.9', 'admin', 'admin123');
+  const r = await postJson('/api/posts', { title: 'XSS', content: '<p>oi</p><svg/onload=alert(1)>' }, { headers: { Cookie: admin } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.content, '<p>oi</p>');
 });
