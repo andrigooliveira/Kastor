@@ -8348,6 +8348,68 @@ async function _flDuplicate(ids) {
   ['resize', 'blur', 'popstate'].forEach(t => window.addEventListener(t, () => close()));
 })();
 
+/* ── Seleção em caixa ── arrastar com o mouse a partir de um espaço vazio marca
+   tudo o que a caixa tocar. Ctrl, Cmd ou Shift somam ao que já estava marcado;
+   Esc desiste; um clique no vazio desmarca. Só mouse: no toque, arrastar rola. */
+(() => {
+  let box = null; // { x, y (início, a partir do canto da lista), cx, cy (mouse), before, keep, el, raf }
+  const canStart = (t) => currentPage === 'files' && t.closest && (t.closest('#page-files') || t.contains($('page-files')))
+    && !t.closest('[data-fl-id], a, button, input, select, textarea, label, .us-kebab, .us-header, .filters-bar, .banner')
+    && document.querySelector('#fl-list [data-fl-pick]');
+  const step = () => {
+    if (!box) return;
+    const list = $('fl-list');
+    const edge = box.cy < 70 ? box.cy - 70 : box.cy > innerHeight - 50 ? box.cy - innerHeight + 50 : 0; // perto da borda, a página rola
+    if (edge && box.el) window.scrollBy(0, Math.max(-22, Math.min(22, edge / 3)));
+    const r = list.getBoundingClientRect(), x0 = box.x + r.left, y0 = box.y + r.top;
+    if (!box.el) {
+      if (Math.hypot(box.cx - x0, box.cy - y0) < 6) return;
+      box.el = document.createElement('div');
+      box.el.className = 'fl-box';
+      document.body.appendChild(box.el);
+    }
+    const l = Math.min(x0, box.cx), t = Math.min(y0, box.cy), rt = Math.max(x0, box.cx), b = Math.max(y0, box.cy);
+    Object.assign(box.el.style, { left: l + 'px', top: t + 'px', width: rt - l + 'px', height: b - t + 'px' });
+    const sel = new Set(box.keep);
+    for (const c of list.querySelectorAll('[data-fl-pick]')) {
+      const i = c.closest('.fl-tile, tr').getBoundingClientRect();
+      if (i.left < rt && i.right > l && i.top < b && i.bottom > t) sel.add(c.dataset.flPick);
+    }
+    if (sel.size !== _fl.sel.size || [...sel].some(id => !_fl.sel.has(id))) { _fl.sel = sel; _flSync(); }
+    if (edge) next();
+  };
+  const next = () => { if (!box.raf) box.raf = requestAnimationFrame(() => { if (box) { box.raf = 0; step(); } }); };
+  const end = (cancel) => {
+    if (!box) return;
+    const b = box;
+    cancelAnimationFrame(b.raf);
+    if (b.el) step();
+    box = null;
+    document.body.classList.remove('fl-boxing');
+    b.el?.remove();
+    if (cancel) { _fl.sel = b.before; _flSync(); }
+    else if (!b.el && !b.add) { if (_fl.sel.size) _flClear(); }
+    else _fl.last = null;
+  };
+  document.addEventListener('pointerdown', ev => {
+    if (ev.pointerType !== 'mouse' || ev.button || box || !canStart(ev.target)) return;
+    if (ev.clientX >= document.documentElement.clientWidth) return; // barra de rolagem
+    const r = $('fl-list').getBoundingClientRect(), add = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+    box = { x: ev.clientX - r.left, y: ev.clientY - r.top, cx: ev.clientX, cy: ev.clientY, add, before: new Set(_fl.sel), keep: add ? new Set(_fl.sel) : new Set(), el: null, raf: 0 };
+    document.body.classList.add('fl-boxing'); // sem selecionar texto enquanto arrasta
+  });
+  document.addEventListener('pointermove', ev => {
+    if (!box) return;
+    if (!(ev.buttons & 1)) return end(); // soltou fora da janela
+    box.cx = ev.clientX; box.cy = ev.clientY;
+    next();
+  });
+  document.addEventListener('pointerup', () => end());
+  document.addEventListener('pointercancel', () => end(true));
+  window.addEventListener('scroll', () => { if (box?.el) next(); }, { passive: true });
+  document.addEventListener('keydown', ev => { if (box?.el && ev.key === 'Escape') { ev.stopPropagation(); end(true); } }, true);
+})();
+
 /* ── Mudanças ── */
 async function _flDo(path, method, body) {
   try { await api(path, method, body); } catch (e) { if (!e._apiSilent) toast(e.message, 'error'); return false; }
