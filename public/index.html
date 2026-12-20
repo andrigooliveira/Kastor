@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- Idioma: roda antes de tudo (carrega o dicionário quando não é português). -->
-<script src="/js/i18n.js?v=20261220files7"></script>
+<script src="/js/i18n.js?v=20261220files9"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>reWork</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -2796,6 +2796,7 @@ html:has(#app-loading-screen:not(.is-hidden)) body{overflow:hidden!important}
           </div>
           <div class="us-header-actions fl-actions" id="fl-actions" hidden>
             <button class="btn btn-ghost btn-sm" id="fl-share-btn" onclick="flShare(_fl.folder)" hidden><i data-lucide="user-plus" class="ic-sm"></i> Compartilhar</button>
+            <button class="btn btn-ghost btn-sm" id="fl-paste-btn" onclick="_flPaste()" hidden><i data-lucide="clipboard-paste" class="ic-sm"></i> <span></span></button>
             <button class="btn btn-ghost btn-sm" onclick="flNewFolder()"><i data-lucide="folder-plus" class="ic-sm"></i> Nova pasta</button>
             <button class="btn btn-ghost btn-sm fl-send-dir" onclick="$('fl-in-dir').click()"><i data-lucide="folder-up" class="ic-sm"></i> Enviar pasta</button>
             <button class="btn btn-primary btn-sm" onclick="$('fl-in-files').click()"><i data-lucide="upload" class="ic-sm"></i> Enviar arquivos</button>
@@ -5480,7 +5481,7 @@ html:has(#app-loading-screen:not(.is-hidden)) body{overflow:hidden!important}
 
 <!-- boot.js decide se carrega o app.js pesado (só após /me OK ou login).
      Deslogados nunca pagam o custo de parse do app.js. -->
-<script src="/js/boot.js?v=20261220files27" defer></script>
+<script src="/js/boot.js?v=20261220files34" defer></script>
   <!-- ── MODAL DE WEBHOOK ── -->
   <div class="modal-overlay" id="webhook-modal">
     <div class="modal modal-md">

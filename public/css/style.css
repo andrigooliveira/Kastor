@@ -22334,7 +22334,31 @@ a.user-mini-card-name:hover { text-decoration: underline; text-underline-offset:
 .fl-boxing { user-select: none; -webkit-user-select: none; }
 .fl-boxing .fl-tile, .fl-boxing .mrow { pointer-events: none; }
 .fl-box { position: fixed; z-index: 800; pointer-events: none; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.fl-moving { opacity: .4; }
+.fl-moving, #page-files .is-cut { opacity: .4; }
+#page-files .is-ctx, #page-files tr.is-ctx > td { background: var(--surface-2); }
+#page-files .is-ctx.is-picked, #page-files tr.is-ctx.is-picked > td { background: var(--accent-dim); }
+/* Menu do botão direito. Divisórias de ponta a ponta, submenu ao lado. */
+.fl-ctx { position: fixed; z-index: 1000; width: max-content; min-width: 216px; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 5px 0; border-radius: 10px; background: var(--surface); border: 1px solid var(--hairline-strong, var(--hairline)); box-shadow: var(--shadow-lg); animation: fl-ctx-in .12s var(--ease-out); }
+.fl-ctx:focus, .fl-ctx-item:focus { outline: none; }
+.fl-ctx-t { padding: 6px 12px 4px; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.fl-ctx hr { height: 1px; margin: 5px 0; border: 0; background: var(--border); }
+.fl-ctx-item { display: flex; align-items: center; gap: 10px; width: 100%; height: 30px; padding: 0 12px; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 400; color: var(--text); text-align: left; white-space: nowrap; cursor: pointer; }
+.fl-ctx-item > svg { flex: none; width: 14px; height: 14px; color: var(--text-dim); }
+.fl-ctx-item > span { flex: 1; }
+.fl-ctx-item > .fl-ctx-more { margin-right: -3px; }
+.fl-ctx-item:focus, .fl-ctx-item[aria-expanded="true"] { background: var(--surface-2); }
+.fl-ctx-item.is-danger, .fl-ctx-item.is-danger > svg { color: var(--danger); }
+.fl-ctx-item.is-danger:focus { background: var(--danger-dim); }
+.fl-ctx-item:disabled { opacity: .4; cursor: default; }
+.fl-ctx kbd { min-width: 0; height: auto; margin-left: 20px; padding: 0; border: 0; background: none; font: inherit; font-size: 11px; font-weight: 400; color: var(--text-muted); }
+.fl-ctx-info { display: grid; grid-template-columns: 92px 1fr; gap: 10px; padding: 3px 12px; font-size: 12px; line-height: 1.45; }
+.fl-ctx-info > span { color: var(--text-muted); }
+.fl-ctx-info > b { font-weight: 400; color: var(--text); overflow-wrap: anywhere; }
+/* No cartão do arquivo fica só o nome: as ações e os dados estão no botão direito. No toque, que não tem botão direito, o "…" continua. */
+@media (hover: hover) { #page-files .fl-file .us-kebab { display: none; } }
+@keyframes fl-ctx-in { from { opacity: 0; transform: scale(.97); } }
+@media (prefers-reduced-motion: reduce) { .fl-ctx { animation: none; } }
+@media (hover: none) { .fl-ctx-item { height: 44px; } .fl-ctx kbd { display: none; } }
 .fl-moving-on, .fl-moving-on * { cursor: grabbing !important; }
 .fl-stack { position: fixed; left: 0; top: 0; z-index: 1000; width: 0; height: 0; pointer-events: none; }
 .fl-stack-card { position: absolute; left: -52px; top: -41px; width: 104px; padding: 4px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--hairline); box-shadow: var(--shadow-lg); will-change: transform; }

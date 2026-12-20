@@ -287,6 +287,7 @@ function parseRoute(path) {
   {
     let mm;
     if ((mm = p.match(/^\/home\/(forecast|radar|activity|prio|recent)$/))) return { page: 'dashboard', dashTab: mm[1] };
+    if ((mm = p.match(/^\/files\/item\/([a-f0-9]{24})$/))) return { page: 'files', item: mm[1] };
     if ((mm = p.match(/^\/files\/shared\/([a-f0-9]{24})(?:\/([a-f0-9]{24}))?$/))) return { page: 'files', area: 's:' + mm[1], folder: mm[2] };
     if ((mm = p.match(/^\/files\/(clients|teams)\/([^/]+)(?:\/(trash|[a-f0-9]{24}))?$/))) return { page: 'files', area: (mm[1] === 'teams' ? 'w:' : 'c:') + extractRouteId(mm[2]), folder: mm[3] };
     if ((mm = p.match(/^\/support\/(\d+)$/))) return { page: 'supportTicket', ticket: mm[1] };
@@ -527,7 +528,7 @@ function _applyRouteStateBeforeRender(r) {
   if (r.page === 'org' && r.orgTab) _orgTab = r.orgTab;
   if (r.page === 'files') {
     const area = r.area && _flArea(r.area) ? r.area : null, trash = !!area && r.folder === 'trash';
-    Object.assign(_fl, { area, trash, folder: (area && !trash && r.folder) || null, q: '' });
+    Object.assign(_fl, { area, trash, folder: (area && !trash && r.folder) || null, q: '', item: r.item || null, show: null });
     if ($('fl-search')) $('fl-search').value = '';
   }
   if (r.page === 'supportTicket' && r.ticket && _sup.ticketNumber !== r.ticket) { _sup.ticketNumber = r.ticket; _sup.ticket = null; }
@@ -7834,7 +7835,7 @@ async function closeSupportTicket() {
    parou (o código do envio fica no localStorage). Servidor: files.js e
    files-tree.js. Nomes de arquivo e pasta levam translate="no". */
 const _fl = { area: null, folder: null, trash: false, data: null, key: '', sig: '', seq: 0, q: '', timer: null, trashDays: 30,
-  view: localStorage.getItem('rw-files-view') === 'list' ? 'list' : 'grid', sort: localStorage.getItem('rw-files-sort') || 'name', sel: new Set(), last: null, names: {} };
+  view: localStorage.getItem('rw-files-view') === 'list' ? 'list' : 'grid', sort: localStorage.getItem('rw-files-sort') || 'name', clip: null, sel: new Set(), last: null, names: {} };
 const _flOn = () => !!(me && me.org && me.org.files);
 const _flTeam = () => !_fl.data?.role || _fl.data.role === 'team'; // é da equipe dona da pasta
 const _flEdit = () => _fl.data?.role !== 'view';
@@ -7851,7 +7852,7 @@ function _flArea(key) {
   return c && { key, name: c.name, avatar: clientAvatarHTML(c) };
 }
 function _flPath(area = _fl.area, folder = _fl.folder, trash = _fl.trash) {
-  if (!area) return '/files';
+  if (!area) return _fl.item ? '/files/item/' + _fl.item : '/files';
   if (area[0] === 's') return `/files/shared/${area.slice(2)}${folder ? '/' + folder : ''}`;
   return `/files/${area[0] === 'w' ? 'teams' : 'clients'}/${slugIdSegment(_flArea(area)?.name, area.slice(2))}${trash ? '/trash' : folder ? '/' + folder : ''}`;
 }
@@ -7859,7 +7860,7 @@ function _flPath(area = _fl.area, folder = _fl.folder, trash = _fl.trash) {
 const _flUrl = (n, what, extra = '') => `/api/files/nodes/${n.id}/${what}?org=${encodeURIComponent(_orgId || me.org.id)}&v=${n.version}${extra}`;
 
 function openFiles(area, folder = null, trash = false) {
-  Object.assign(_fl, { area: area || null, folder, trash, q: '' });
+  Object.assign(_fl, { area: area || null, folder, trash, q: '', item: null, show: null });
   if ($('fl-search')) $('fl-search').value = '';
   if (currentPage !== 'files') return goPage('files');
   navPush(_flPath(), { keepSearch: false });
@@ -7875,10 +7876,17 @@ function _flLink(ev, area, folder) {
 
 async function renderFiles() {
   if (!_flOn()) return goPage('dashboard');
-  const q = _fl.q.trim(), key = [_fl.area, _fl.folder, _fl.trash, q].join('|'), seq = ++_fl.seq;
+  const q = _fl.q.trim(), key = [_fl.area, _fl.folder, _fl.trash, q, _fl.item].join('|'), seq = ++_fl.seq;
   if (key !== _fl.key) { _fl.key = key; _fl.sig = ''; _fl.sel.clear(); _fl.last = null; if (!q) _fl.data = null; _flPaint(); }
   let data;
   try {
+    if (_fl.item) { // veio de um link: descobre onde o item está e vai para lá
+      const at = await api(`/files/nodes/${_fl.item}/place`);
+      if (seq !== _fl.seq) return;
+      Object.assign(_fl, { area: at.area, folder: at.folder, trash: false, item: null, show: at.file });
+      navReplace(_flPath(), { keepSearch: false });
+      return renderFiles();
+    }
     if (q) data = { search: true, path: _fl.data?.path || [], ...(await api(`/files/search?q=${encodeURIComponent(q)}${_fl.area ? '&area=' + _fl.area : ''}`)) };
     else if (!_fl.area) data = await api('/files/areas');
     else data = await api(`/files/list?area=${_fl.area}${_fl.trash ? '&trash=1' : _fl.folder ? '&folder=' + _fl.folder : ''}`);
@@ -7897,6 +7905,21 @@ async function renderFiles() {
   if (sig === _fl.sig) return;
   _fl.sig = sig; _fl.data = data;
   _flPaint();
+  if (_fl.show) _flShow();
+}
+/* Arquivo aberto por link: mostra a visualização; sem visualização, deixa marcado na pasta. */
+function _flShow() {
+  const n = _flById(_fl.show);
+  _fl.show = null;
+  if (!n) return;
+  document.querySelector(`#fl-list [data-fl-pick="${n.id}"]`)?.closest('.fl-tile, tr').scrollIntoView({ block: 'center' });
+  if (_flCanPreview(n)) return _flOpenFile(new MouseEvent('click'), n.id);
+  _fl.sel.add(n.id); _flSync();
+}
+function _flCopyLink(id) {
+  const done = () => toast({ title: 'Link copiado.', sub: 'Só abre para quem já tem acesso.' }), bad = () => toast('Não foi possível copiar o link.', 'error');
+  if (!navigator.clipboard) return bad();
+  navigator.clipboard.writeText(new URL(orgUrl('/files/item/' + id), location.origin).href).then(done, bad);
 }
 
 const FL_SORTS = {
@@ -7971,6 +7994,9 @@ function _flMenu(n) {
   return _usKebabMenu('fl-' + n.id, [
     { icon: 'download', label: n.kind === 'file' ? 'Baixar' : 'Baixar em ZIP', onclick: `_flDownload([${i}])` },
     _flTeam() && n.kind === 'folder' && { icon: 'user-plus', label: 'Compartilhar', onclick: `flShare(${i})` },
+    { icon: 'link', label: 'Copiar link', onclick: `_flCopyLink(${i})` },
+    { icon: 'copy', label: 'Copiar', onclick: `_flClip('copy',[${i}])` },
+    edit && { icon: 'scissors', label: 'Recortar', onclick: `_flClip('cut',[${i}])` },
     edit && { icon: 'pencil', label: 'Renomear', onclick: `flRename(${i})` },
     edit && !_fl.q && { icon: 'folder-input', label: 'Mover', onclick: `flMove([${i}])` },
     edit && n.kind === 'file' && { icon: 'history', label: 'Versões', onclick: `flVersions(${i})` },
@@ -8016,7 +8042,7 @@ function _flFolderHTML(d) {
   return (dirs.length ? _flSection('Pastas', `<div class="fl-grid fl-grid-areas">${dirs.map(n => `<div class="fl-tile fl-folder" ${_flDragAttrs(n)}>${_flCheck(n)}${_flVisual(n, 'fl-ic')}
       <span class="fl-txt">${_flName(n)}<span class="fl-meta">${n.shared ? '<i data-lucide="users" class="ic-xs" aria-label="Compartilhada"></i> ' : ''}${n.children ? _flItems(n.children) : 'Vazia'}</span></span>${_flMenu(n)}</div>`).join('')}</div>`) : '')
     + (files.length ? _flSection('Arquivos', `<div class="fl-grid">${files.map(n => `<div class="fl-tile fl-file" ${_flDragAttrs(n)}>${_flCheck(n)}${_flVisual(n, 'fl-thumb')}
-      <div class="fl-foot"><span class="fl-txt">${_flName(n)}<span class="fl-meta">${_orgBytes(n.size)} · <span title="${_flTitle(n.updatedAt)}">${_flWhen(n.updatedAt)}</span></span></span>${_flMenu(n)}</div></div>`).join('')}</div>`) : '');
+      <div class="fl-foot"><span class="fl-txt">${_flName(n)}</span>${_flMenu(n)}</div></div>`).join('')}</div>`) : '');
 }
 const _flDragAttrs = (n) => !_flEdit() ? '' : `data-fl-id="${n.id}"${n.kind === 'folder' ? ` data-fl-drop="${n.id}"` : ''}`;
 function _flTable(items, mode) {
@@ -8046,6 +8072,7 @@ function _flSetSort(v) { _fl.sort = v; localStorage.setItem('rw-files-sort', v);
 /* ── Abrir e baixar ── */
 const FL_PREVIEW = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'webm', 'mov', 'm4v', 'mkv', 'mp3', 'wav', 'ogg', 'm4a']);
 const FL_PREVIEW_DOC = new Set(['pdf', 'docx', 'pptx']); // abertos inteiros na memória: só até 100 MB
+const _flCanPreview = (n) => FL_PREVIEW.has(_flExt(n.name)) || (FL_PREVIEW_DOC.has(_flExt(n.name)) && n.size <= 100 * 1048576);
 function _flOpenFile(ev, id) {
   if (_fl.sel.size) { ev.preventDefault(); return _flPick(ev, id); }
   if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button) return;
@@ -8053,7 +8080,7 @@ function _flOpenFile(ev, id) {
   const n = _flById(id);
   if (!n) return;
   const ext = _flExt(n.name);
-  if (!FL_PREVIEW.has(ext) && !(FL_PREVIEW_DOC.has(ext) && n.size <= 100 * 1048576)) return _flDownload([id]);
+  if (!_flCanPreview(n)) return _flDownload([id]);
   const src = _flUrl(n, 'content');
   openAttPreview(src, null, n.name, { dl: _flUrl(n, 'content', '&dl=1'), img: _flThumbs.has(ext) && n.size <= 80 * 1048576 ? _flUrl(n, 'thumb', '&w=2048') : src,
     ...(_flVideos.has(ext) ? { poster: _flUrl(n, 'thumb', '&w=2048'), story: _flUrl(n, 'story') } : {}) });
@@ -8091,10 +8118,14 @@ function _flPickAll() { (_fl.data?.items || []).forEach(n => _fl.sel.add(n.id));
 function _flSync() {
   const items = (_fl.data?.items || []).filter(n => _fl.sel.has(n.id)), n = items.length;
   _fl.sel = new Set(items.map(i => i.id)); // quem saiu da tela sai da seleção
+  const clip = _flClipOk() ? _fl.clip : null, cut = new Set(clip?.mode === 'cut' ? clip.ids : []), pb = $('fl-paste-btn');
+  pb.hidden = !clip || clip.used || !_flCanPaste() || (clip.mode === 'cut' && clip.area === _fl.area && clip.from === _fl.folder);
+  if (clip) pb.lastElementChild.textContent = clip.ids.length === 1 ? 'Colar 1 item' : `Colar ${clip.ids.length} itens`;
   document.querySelectorAll('#fl-list [data-fl-pick]').forEach(e => {
     const on = _fl.sel.has(e.dataset.flPick);
     e.checked = on;
     e.closest('.fl-tile, tr').classList.toggle('is-picked', on);
+    e.closest('.fl-tile, tr').classList.toggle('is-cut', cut.has(e.dataset.flPick));
   });
   $('page-files').classList.toggle('fl-picking', n > 0);
   $('fl-bar-top').hidden = n > 0 || _fl.trash || (!_fl.area && me.isFreelancer);
@@ -8108,72 +8139,213 @@ function _flSync() {
   $('fl-sel-mv').hidden = _fl.trash || !_flEdit() || !!_fl.q.trim();
   $('fl-sel-back').hidden = !_fl.trash;
 }
+/* Teclado do Arquivos. Sem nada marcado, vale o item com o foco. */
+const _flFree = (ev) => currentPage === 'files' && !document.querySelector('.modal-overlay.open, .att-preview-overlay.open, #cmdk.open, .fl-ctx') && !ev.target.closest?.('input:not([type=checkbox]), textarea, select, [contenteditable]');
+function _flTargets() {
+  if (_fl.sel.size) return [..._fl.sel];
+  const id = document.activeElement?.closest('#fl-list .fl-tile, #fl-list tr')?.querySelector('[data-fl-pick]')?.dataset.flPick;
+  return id ? [id] : [];
+}
 document.addEventListener('keydown', ev => {
-  if (currentPage !== 'files' || document.querySelector('.modal-overlay.open, .att-preview-overlay.open, #cmdk.open')) return;
-  if (ev.key === 'Escape' && _fl.sel.size) return _flClear();
-  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a' && _fl.data?.items?.length && !ev.target.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')) { ev.preventDefault(); _flPickAll(); }
+  if (!_flFree(ev) || ev.altKey) return;
+  const k = ev.key.toLowerCase(), ids = _flTargets(), live = ids.length && !_fl.trash, go = (fn) => { ev.preventDefault(); fn(); };
+  if (k === 'escape') { if (_fl.sel.size) _flClear(); else if (_fl.clip) { _fl.clip = null; _flSync(); } return; }
+  if (ev.ctrlKey || ev.metaKey) {
+    if (ev.shiftKey) return;
+    if (k === 'a' && _fl.data?.items?.length) go(_flPickAll);
+    else if (k === 'c' && live && !String(getSelection())) go(() => _flClip('copy', ids)); // com texto selecionado, copia o texto
+    else if (k === 'x' && live && _flEdit()) go(() => _flClip('cut', ids));
+    else if (k === 'backspace' && live && _flEdit()) go(() => flTrash(ids)); // Mac
+    return;
+  }
+  if (k === 'delete' && live && _flEdit()) go(() => flTrash(ids));
+  else if (k === 'f2' && live && ids.length === 1 && _flEdit()) go(() => flRename(ids[0]));
+});
+// Ctrl+V: arquivos copiados no computador são enviados; senão, cola o que foi copiado aqui.
+document.addEventListener('paste', ev => {
+  if (!_flFree(ev) || !_flCanPaste()) return;
+  const files = [...(ev.clipboardData?.files || [])];
+  if (files.length) { ev.preventDefault(); _flEnqueue(files.map(file => ({ file, path: [] })), _fl.area, _fl.folder); }
+  else if (_flClipOk()) { ev.preventDefault(); _flPaste(); }
 });
 
-/* ── Seleção em caixa ── arrastar com o mouse a partir de um espaço vazio marca
-   tudo o que a caixa tocar. Ctrl, Cmd ou Shift somam ao que já estava marcado;
-   Esc desiste; um clique no vazio desmarca. Só mouse: no toque, arrastar rola. */
+/* ── Copiar, recortar e colar ── vale entre pastas, clientes e equipes. */
+const _flClipOk = () => !!_fl.clip && _fl.clip.org === me.org.id;
+const _flCanPaste = () => !!(_fl.area && !_fl.trash && !_fl.q.trim() && _fl.data?.role && _flEdit());
+function _flClip(mode, ids) {
+  const items = ids.map(_flById).filter(Boolean);
+  if (!items.length || (mode === 'cut' && !_flEdit())) return;
+  _fl.clip = { mode, ids: items.map(n => n.id), org: me.org.id, area: _fl.area, from: _fl.q.trim() ? undefined : _fl.folder, used: false };
+  navigator.clipboard?.writeText(items.map(n => n.name).join('\n')).catch(() => {}); // senão o Ctrl+V enviaria um arquivo copiado antes no computador
+  _flSync();
+  const n = items.length;
+  toast({ title: mode === 'cut' ? (n === 1 ? '1 item recortado.' : `${n} itens recortados.`) : (n === 1 ? '1 item copiado.' : `${n} itens copiados.`), sub: 'Abra a pasta de destino e cole.' });
+}
+async function _flPaste(into = _fl.folder) {
+  const c = _fl.clip, area = _fl.area, to = into || null, btn = $('fl-paste-btn');
+  if (!_flClipOk() || !_flCanPaste() || _fl.pasting) return;
+  if (c.mode === 'cut' && c.area === area && c.from === to) { _fl.clip = null; return _flSync(); } // já está aqui
+  _fl.pasting = btn.disabled = true;
+  const done = await _flBatch(c.mode === 'cut' ? 'move' : 'copy', c.ids, { area, parentId: to }).finally(() => { _fl.pasting = btn.disabled = false; });
+  if (_fl.clip === c) {
+    if (c.mode === 'copy') c.used = c.used || done.length > 0; // o botão sai, mas dá para colar de novo pelo menu ou Ctrl+V
+    else { c.ids = c.ids.filter(id => !done.includes(id)); if (!c.ids.length) _fl.clip = null; }
+  }
+  _flSync();
+  const n = done.length;
+  if (!n) return;
+  if (c.mode === 'copy') return toast(n === 1 ? '1 item colado.' : `${n} itens colados.`, 'success', { label: 'Desfazer', fn: () => _flBatch('trash', done.made) });
+  toast(n === 1 ? 'Movido.' : `${n} itens movidos.`, 'success', c.from === undefined ? undefined : { label: 'Desfazer', fn: () => _flBatch('move', done, { area: c.area, parentId: c.from }) });
+}
+
+/* ── Menu do botão direito ── no item, as ações dele (ou de tudo o que está
+   marcado); no vazio, as da pasta. Shift + botão direito abre o do navegador. */
+async function _flDuplicate(ids) {
+  const at = _flById(ids[0])?.parentId || (_fl.q.trim() ? null : _fl.folder);
+  const done = await _flBatch('copy', ids, { area: _fl.area, parentId: at });
+  if (done.length) toast(done.length === 1 ? 'Cópia criada.' : `${done.length} cópias criadas.`, 'success', { label: 'Desfazer', fn: () => _flBatch('trash', done.made) });
+}
 (() => {
-  let box = null; // { x, y (início, a partir do canto da lista), cx, cy (mouse), before, keep, el, raf }
-  const canStart = (t) => currentPage === 'files' && t.closest && (t.closest('#page-files') || t.contains($('page-files')))
-    && !t.closest('[data-fl-id], a, button, input, select, textarea, label, .us-kebab, .us-header, .filters-bar, .banner')
-    && document.querySelector('#fl-list [data-fl-pick]');
-  const step = () => {
-    if (!box) return;
-    const list = $('fl-list');
-    const edge = box.cy < 70 ? box.cy - 70 : box.cy > innerHeight - 50 ? box.cy - innerHeight + 50 : 0; // perto da borda, a página rola
-    if (edge && box.el) window.scrollBy(0, Math.max(-22, Math.min(22, edge / 3)));
-    const r = list.getBoundingClientRect(), x0 = box.x + r.left, y0 = box.y + r.top;
-    if (!box.el) {
-      if (Math.hypot(box.cx - x0, box.cy - y0) < 6) return;
-      box.el = document.createElement('div');
-      box.el.className = 'fl-box';
-      document.body.appendChild(box.el);
-    }
-    const l = Math.min(x0, box.cx), t = Math.min(y0, box.cy), rt = Math.max(x0, box.cx), b = Math.max(y0, box.cy);
-    Object.assign(box.el.style, { left: l + 'px', top: t + 'px', width: rt - l + 'px', height: b - t + 'px' });
-    const sel = new Set(box.keep);
-    for (const c of list.querySelectorAll('[data-fl-pick]')) {
-      const i = c.closest('.fl-tile, tr').getBoundingClientRect();
-      if (i.left < rt && i.right > l && i.top < b && i.bottom > t) sel.add(c.dataset.flPick);
-    }
-    if (sel.size !== _fl.sel.size || [...sel].some(id => !_fl.sel.has(id))) { _fl.sel = sel; _flSync(); }
-    if (edge) next();
+  let menus = [], back = null, wait = 0;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform), cmd = (k) => (mac ? '⌘' : 'Ctrl+') + k;
+  const closeFrom = (n) => { clearTimeout(wait); menus.splice(n).forEach(m => { m.remove(); m.owner?.setAttribute('aria-expanded', 'false'); }); };
+  function close(refocus) {
+    if (!menus.length) return;
+    closeFrom(0);
+    document.querySelectorAll('.is-ctx').forEach(e => e.classList.remove('is-ctx'));
+    if (refocus && back?.isConnected) back.focus({ preventScroll: true });
+  }
+  const TYPES = { Imagem: 'jpg jpeg png webp gif svg avif heic bmp tif tiff', Vídeo: [..._flVideos].join(' '), Áudio: 'mp3 wav ogg m4a aac flac', Documento: 'pdf doc docx odt rtf', Planilha: 'xls xlsx csv ods', Apresentação: 'ppt pptx odp key', Texto: 'txt md', 'Arquivo compactado': 'zip rar 7z gz tar', Design: 'psd ai indd fig xd eps sketch', Fonte: 'ttf otf woff woff2' };
+  function about(n) {
+    const dir = n.kind === 'folder', ext = _flExt(n.name), kind = Object.keys(TYPES).find(k => TYPES[k].split(' ').includes(ext)) || 'Arquivo';
+    const who = (id) => `<span translate="no">${esc(_flWho(id) || '—')}</span>`;
+    const where = [_flArea(n.area || _fl.area)?.name, ...(n.where || (_fl.data.path || []).map(p => p.name))].filter(Boolean).join(' / ');
+    return [
+      !dir && ['Tipo', `<span>${kind}</span>${ext ? `<span translate="no"> · ${esc(ext.toUpperCase())}</span>` : ''}`],
+      !dir && ['Tamanho', _orgBytes(n.size)],
+      dir && n.children !== undefined && ['Conteúdo', n.children ? _flItems(n.children) : 'Vazia'],
+      !dir && n.version && ['Versão', String(n.version)],
+      [dir ? 'Criada por' : 'Enviado por', who(n.createdBy)], [dir ? 'Criada em' : 'Enviado em', _flTitle(n.createdAt)],
+      (dir ? n.updatedAt !== n.createdAt : n.version > 1 || n.updatedAt - n.createdAt > 60000) && ['Última alteração', `${_flTitle(n.updatedAt)}${_flWho(n.updatedBy) ? `<br>${who(n.updatedBy)}` : ''}`],
+      where && ['Onde está', `<span translate="no">${esc(where)}</span>`]
+    ].filter(Boolean).map(([label, html]) => ({ label, html }));
+  }
+  function forItems(ids) {
+    const n = ids.length === 1 ? _flById(ids[0]) : null, edit = _flEdit(), area = n?.area || _fl.area, find = !!_fl.q.trim();
+    if (_fl.trash) return [{ icon: 'rotate-ccw', label: 'Restaurar', fn: () => flRestore(ids) }];
+    const dir = n?.kind === 'folder', href = dir && orgUrl(_flPath(area, n.id, false));
+    return [
+      dir && { icon: 'folder-open', label: 'Abrir', sub: [
+        { icon: 'folder-open', label: 'Abrir aqui', fn: () => openFiles(area, n.id) },
+        { icon: 'external-link', label: 'Abrir em outra guia', fn: () => window.open(href, '_blank', 'noopener') }] },
+      n && !dir && { icon: 'eye', label: 'Abrir', fn: () => { _fl.sel.clear(); _flSync(); _flOpenFile(new MouseEvent('click'), n.id); } }, 0,
+      { icon: 'download', label: 'Baixar', fn: () => _flDownload(ids) },
+      n && { icon: 'pencil', label: 'Renomear', key: 'F2', off: !edit, fn: () => flRename(n.id) },
+      !find && { icon: 'copy-plus', label: 'Fazer uma cópia', off: !edit, fn: () => _flDuplicate(ids) }, 0,
+      { icon: 'copy', label: 'Copiar', key: cmd('C'), fn: () => _flClip('copy', ids) },
+      { icon: 'scissors', label: 'Recortar', key: cmd('X'), off: !edit, fn: () => _flClip('cut', ids) },
+      dir && !find && { icon: 'clipboard-paste', label: 'Colar nesta pasta', off: !_flClipOk() || !_flCanPaste() || _fl.clip.ids.includes(n.id), fn: () => _flPaste(n.id) }, 0,
+      dir && _flTeam() && { icon: 'user-plus', label: 'Compartilhar', fn: () => flShare(n.id) },
+      n && { icon: 'link', label: 'Copiar link', fn: () => _flCopyLink(n.id) },
+      !find && { icon: 'folder-input', label: 'Mover', off: !edit, fn: () => flMove(ids) },
+      n && { icon: 'info', label: dir ? 'Informações da pasta' : 'Informações do arquivo', sub: [...about(n), ...(dir || !edit ? [] : [0, { icon: 'history', label: 'Versões', fn: () => flVersions(n.id) }])] }, 0,
+      { icon: 'trash-2', label: 'Excluir', key: mac ? '⌘⌫' : 'Delete', danger: true, off: !edit, fn: () => flTrash(ids) }
+    ];
+  }
+  const forFolder = () => {
+    const can = _flCanPaste();
+    return [
+      can && { icon: 'folder-plus', label: 'Nova pasta', fn: flNewFolder }, 0,
+      can && { icon: 'upload', label: 'Enviar arquivos', fn: () => $('fl-in-files').click() },
+      can && { icon: 'folder-up', label: 'Enviar pasta', fn: () => $('fl-in-dir').click() }, 0,
+      can && { icon: 'clipboard-paste', label: 'Colar', key: cmd('V'), off: !_flClipOk(), fn: () => _flPaste() },
+      _fl.data?.items?.length && { icon: 'check-square', label: 'Selecionar tudo', key: cmd('A'), fn: _flPickAll }
+    ];
   };
-  const next = () => { if (!box.raf) box.raf = requestAnimationFrame(() => { if (box) { box.raf = 0; step(); } }); };
-  const end = (cancel) => {
-    if (!box) return;
-    const b = box;
-    cancelAnimationFrame(b.raf);
-    if (b.el) step();
-    box = null;
-    document.body.classList.remove('fl-boxing');
-    b.el?.remove();
-    if (cancel) { _fl.sel = b.before; _flSync(); }
-    else if (!b.el && !b.add) { if (_fl.sel.size) _flClear(); }
-    else _fl.last = null;
-  };
-  document.addEventListener('pointerdown', ev => {
-    if (ev.pointerType !== 'mouse' || ev.button || box || !canStart(ev.target)) return;
-    if (ev.clientX >= document.documentElement.clientWidth) return; // barra de rolagem
-    const r = $('fl-list').getBoundingClientRect(), add = ev.ctrlKey || ev.metaKey || ev.shiftKey;
-    box = { x: ev.clientX - r.left, y: ev.clientY - r.top, cx: ev.clientX, cy: ev.clientY, add, before: new Set(_fl.sel), keep: add ? new Set(_fl.sel) : new Set(), el: null, raf: 0 };
-    document.body.classList.add('fl-boxing'); // sem selecionar texto enquanto arrasta
+  const btnsOf = (m) => [...m.querySelectorAll('button:not(:disabled)')];
+  const row = (i, k) => (i === 0 ? '<hr>'
+    : i.html ? `<div class="fl-ctx-info"><span>${i.label}</span><b>${i.html}</b></div>`
+    : `<button type="button" role="menuitem" class="fl-ctx-item${i.danger ? ' is-danger' : ''}" data-i="${k}"${i.off ? ' disabled' : ''}${i.sub ? ' aria-haspopup="menu" aria-expanded="false"' : ''}><i data-lucide="${i.icon}"></i><span>${i.label}</span>${i.key ? `<kbd translate="no">${i.key}</kbd>` : ''}${i.sub ? '<i data-lucide="chevron-right" class="fl-ctx-more"></i>' : ''}</button>`);
+  /* place(w, h) devolve o canto. owner: o item que abriu este submenu. */
+  function panel(all, place, { title = '', owner = null } = {}) {
+    const list = []; // sem risca no começo, no fim ou repetida
+    for (const i of all) if (i || (i === 0 && list.length && list.at(-1) !== 0)) list.push(i);
+    if (list.at(-1) === 0) list.pop();
+    if (!list.length) return null;
+    const m = document.createElement('div'), level = menus.length;
+    m.className = 'fl-ctx';
+    m.tabIndex = -1;
+    m.owner = owner;
+    m.setAttribute('role', 'menu');
+    m.innerHTML = (title ? `<div class="fl-ctx-t">${title}</div>` : '') + list.map(row).join('');
+    document.body.appendChild(m);
+    paintIcons(m);
+    menus.push(m);
+    const w = m.offsetWidth, h = m.offsetHeight, at = place(w, h);
+    m.style.left = Math.max(8, Math.min(at.x, innerWidth - w - 8)) + 'px';
+    m.style.top = Math.max(8, Math.min(at.y, innerHeight - h - 8)) + 'px';
+    const item = (b) => list[b.dataset.i];
+    const sub = (b, focus) => {
+      if (menus[level + 1]?.owner !== b) {
+        closeFrom(level + 1);
+        const r = b.getBoundingClientRect();
+        b.setAttribute('aria-expanded', 'true');
+        panel(item(b).sub, (w2) => ({ x: r.right + w2 + 8 > innerWidth && r.left - w2 >= 8 ? r.left - w2 + 2 : r.right - 2, y: r.top - 7 }), { owner: b });
+      }
+      if (focus) (btnsOf(menus[level + 1])[0] || menus[level + 1]).focus({ preventScroll: true });
+    };
+    m.addEventListener('click', ev => {
+      const b = ev.target.closest('button');
+      if (!b) return;
+      if (item(b).sub) return sub(b, !ev.detail);
+      const { fn } = item(b);
+      close(true); fn();
+    });
+    m.addEventListener('contextmenu', ev => { ev.preventDefault(); ev.stopPropagation(); });
+    // Um instante antes de trocar de submenu: dá tempo de ir na diagonal até ele.
+    m.addEventListener('pointerover', ev => {
+      if (ev.pointerType === 'touch') return;
+      const b = ev.target.closest('button:not(:disabled)');
+      clearTimeout(wait);
+      if (b) b.focus({ preventScroll: true });
+      if (b && menus[level + 1]?.owner === b) return;
+      if (b?.matches('[aria-haspopup]')) wait = setTimeout(() => sub(b), menus[level + 1] ? 180 : 90);
+      else if (menus[level + 1]) wait = setTimeout(() => closeFrom(level + 1), 220);
+    });
+    m.addEventListener('keydown', ev => {
+      const btns = btnsOf(m), here = document.activeElement, i = btns.indexOf(here), to = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: -1 }[ev.key];
+      ev.stopPropagation();
+      if (to !== undefined) { closeFrom(level + 1); btns[(to + btns.length) % btns.length]?.focus(); }
+      else if (ev.key === 'ArrowRight' && here.matches('[aria-haspopup]')) sub(here, true);
+      else if (level && (ev.key === 'ArrowLeft' || ev.key === 'Escape')) { closeFrom(level); owner.focus({ preventScroll: true }); }
+      else if (ev.key === 'Escape' || ev.key === 'Tab') close(true);
+      else return;
+      ev.preventDefault();
+    });
+    return m;
+  }
+  document.addEventListener('contextmenu', ev => {
+    close();
+    if (ev.shiftKey && ev.button === 2) return;
+    if (currentPage !== 'files' || !_fl.data || _fl.data.error) return;
+    const page = ev.target.closest?.('#page-files') || ev.target.contains?.($('page-files'));
+    if (!page || ev.target.closest('input:not([type=checkbox]), select, .us-header, .filters-bar')) return;
+    const tile = ev.target.closest('#fl-list .fl-tile, #fl-list tbody tr'), id = tile?.querySelector('[data-fl-pick]')?.dataset.flPick;
+    if (tile ? !id : !_fl.area) return; // clientes e equipes: o do navegador já abre em outra guia
+    ev.preventDefault();
+    closeUsKebabs();
+    const ids = !id ? [] : _fl.sel.has(id) ? [..._fl.sel] : [id];
+    const r = (tile || $('fl-list')).getBoundingClientRect(), key = ev.button !== 2 && ev.pointerType !== 'touch'; // tecla de menu ou Shift+F10
+    const x = key ? r.left + 24 : ev.clientX, y = key ? r.top + 24 : ev.clientY;
+    back = document.activeElement;
+    const m = panel(id ? forItems(ids) : forFolder(), (w) => ({ x: x + w + 8 > innerWidth ? x - w : x, y }), { title: ids.length > 1 ? `${ids.length.toLocaleString(LOCALE)} selecionados` : '' });
+    if (!m) return;
+    ids.forEach(i => document.querySelector(`#fl-list [data-fl-pick="${i}"]`)?.closest('.fl-tile, tr').classList.add('is-ctx'));
+    (key ? btnsOf(m)[0] : m).focus({ preventScroll: true });
   });
-  document.addEventListener('pointermove', ev => {
-    if (!box) return;
-    if (!(ev.buttons & 1)) return end(); // soltou fora da janela
-    box.cx = ev.clientX; box.cy = ev.clientY;
-    next();
-  });
-  document.addEventListener('pointerup', () => end());
-  document.addEventListener('pointercancel', () => end(true));
-  window.addEventListener('scroll', () => { if (box?.el) next(); }, { passive: true });
-  document.addEventListener('keydown', ev => { if (box?.el && ev.key === 'Escape') { ev.stopPropagation(); end(true); } }, true);
+  document.addEventListener('pointerdown', ev => { if (menus.length && !ev.target.closest?.('.fl-ctx')) close(); }, true);
+  window.addEventListener('scroll', ev => { if (!menus.includes(ev.target)) close(); }, true);
+  ['resize', 'blur', 'popstate'].forEach(t => window.addEventListener(t, () => close()));
 })();
 
 /* ── Mudanças ── */
@@ -8197,10 +8369,11 @@ async function flRename(id) {
 /* Uma ação para um ou vários itens. Devolve os que deram certo. */
 async function _flBatch(action, ids, extra) {
   const done = [], failed = [];
+  done.made = []; // ids das cópias, para desfazer
   try {
     for (let i = 0; i < ids.length; i += 1000) {
       const r = await api('/files/batch', 'POST', { action, area: _fl.area, ids: ids.slice(i, i + 1000), ...extra });
-      done.push(...r.done); failed.push(...r.failed);
+      done.push(...r.done); failed.push(...r.failed); done.made.push(...(r.made || []));
     }
   } catch (e) { if (!e._apiSilent) toast(e.message, 'error'); }
   if (failed.length) toast(failed.length === 1 ? failed[0].error : { title: `${failed.length} itens ficaram como estavam`, sub: failed[0].error }, 'error');
@@ -8223,11 +8396,11 @@ async function flRestore(ids) {
   if (done.length) toast(done.length === 1 ? 'Restaurado.' : `${done.length} itens restaurados.`);
 }
 async function _flMoveTo(ids, parentId) {
-  const from = _fl.folder;
+  const from = _fl.folder, area = _fl.area;
   ids = ids.filter(id => id !== parentId);
   if (!ids.length || from === (parentId || null)) return false;
   const done = await _flBatch('move', ids, { parentId: parentId || null });
-  if (done.length) toast(done.length === 1 ? 'Movido.' : `${done.length} itens movidos.`, 'success', { label: 'Desfazer', fn: () => _flBatch('move', done, { parentId: from }) });
+  if (done.length) toast(done.length === 1 ? 'Movido.' : `${done.length} itens movidos.`, 'success', { label: 'Desfazer', fn: () => _flBatch('move', done, { area, parentId: from }) });
   return done.length > 0;
 }
 /* Janela comum de Mover e Versões. */

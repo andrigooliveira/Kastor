@@ -673,3 +673,56 @@ test('Miniaturas: texto, PDF, Office e vídeo; arquivo estranho fica sem', async
   await st.removeBlob('org_a', h);
   assert.equal(fs.readdirSync(path.join(root, 'mini', 'org_a', 'thumbs')).some(x => x.startsWith(h)), false);
 });
+
+test('Copiar e mover entre clientes: pasta inteira, nomes, versão atual e acesso', async () => {
+  const folder = async (name, parentId, area = 'c:c1') => (await call('POST', '/api/files/folders', { area, name, parentId })).body;
+  const ls = async (area, f) => (await call('GET', `/api/files/list?area=${area}${f ? '&folder=' + f : ''}`)).body.items;
+  const act = async (action, ids, x, who) => (await call('POST', '/api/files/batch', { action, ids, ...x }, who)).body;
+  const src = await folder('Origem copia'), sub = await folder('Dentro', src.id), d1 = crypto.randomBytes(700), d2 = crypto.randomBytes(800);
+  const f = (await send(d1, 'logo.txt', undefined, { parentId: sub.id })).body.nodeId;
+  await send(d2, 'logo.txt', undefined, { parentId: sub.id });
+  const used = api.orgUsage('org_a').bytes;
+
+  // Na mesma pasta ganha outro nome; a cópia começa na versão 1, com o conteúdo atual.
+  const dup = await act('copy', [f], { area: 'c:c1', parentId: sub.id });
+  assert.equal(dup.made.length, 1);
+  assert.deepEqual((await ls('c:c1', sub.id)).map(i => [i.name, i.version]).sort(), [['logo (2).txt', 1], ['logo.txt', 2]]);
+  assert.ok(Buffer.from(await (await fetch(`${base}/api/files/nodes/${dup.made[0]}/content`)).arrayBuffer()).equals(d2));
+  assert.equal(api.orgUsage('org_a').bytes, used, 'não ocupa espaço de novo');
+
+  // Pasta inteira para outro cliente, e para dentro dela mesma.
+  const [c2] = (await act('copy', [src.id], { area: 'c:c2', parentId: null })).made;
+  const inner = (await ls('c:c2', c2))[0];
+  assert.equal(inner.name, 'Dentro'); assert.equal((await ls('c:c2', inner.id)).length, 2);
+  assert.equal((await act('copy', [src.id], { area: 'c:c1', parentId: sub.id })).made.length, 1);
+  assert.equal((await ls('c:c1', sub.id)).length, 3);
+
+  // Mover para outro cliente leva tudo, e some da origem.
+  assert.equal((await act('move', [src.id], { area: 'c:c2', parentId: c2 })).done.length, 1);
+  assert.ok(!(await ls('c:c1')).some(i => i.id === src.id));
+  assert.equal((await ls('c:c2', sub.id)).length, 3, 'o que está dentro mudou junto');
+  assert.equal((await act('move', [c2], { area: 'c:c2', parentId: sub.id })).failed.length, 1, 'pasta para dentro dela mesma');
+
+  // Quem só vê o c2 não copia do c1, nem cola lá.
+  const mine = await folder('So do c1');
+  assert.equal((await act('copy', [mine.id], { area: 'c:c2', parentId: null }, 'org_a:u2')).made.length, 0);
+  assert.equal((await act('copy', [c2], { area: 'c:c1', parentId: null }, 'org_a:u2')).made.length, 0);
+  assert.equal((await act('move', [c2], { area: 'c:c1', parentId: null }, 'org_a:u2')).done.length, 0);
+  assert.equal((await act('copy', [mine.id], { area: 'c:c1', parentId: null }, 'org_b:u1')).made.length, 0);
+
+  // Recebeu só para ver: leva uma cópia para onde pode editar, mas não cola ali.
+  assert.ok((await call('PUT', `/api/files/nodes/${mine.id}/shares/u2`, { role: 'view' })).status < 300);
+  assert.equal((await act('copy', [mine.id], { area: 'c:c2', parentId: null }, 'org_a:u2')).made.length, 1);
+  assert.equal((await act('copy', [c2], { area: 's:' + mine.id, parentId: null }, 'org_a:u2')).made.length, 0);
+  assert.equal((await act('move', [mine.id], { area: 'c:c2', parentId: null }, 'org_a:u2')).done.length, 0);
+
+  // Link do item: acha onde ele está depois de movido, e cada um vê só até onde tem acesso.
+  const place = (id, who) => call('GET', `/api/files/nodes/${id}/place`, null, who);
+  assert.deepEqual((await place(f)).body, { area: 'c:c2', folder: sub.id, file: f });
+  assert.deepEqual((await place(mine.id)).body, { area: 'c:c1', folder: mine.id, file: null });
+  assert.deepEqual((await place(mine.id, 'org_a:u2')).body, { area: 's:' + mine.id, folder: null, file: null });
+  const nota = (await send(Buffer.from('nota'), 'nota.txt', undefined, { parentId: mine.id })).body.nodeId;
+  assert.deepEqual((await place(nota, 'org_a:u2')).body, { area: 's:' + mine.id, folder: null, file: nota });
+  assert.equal((await place((await folder('Fechada')).id, 'org_a:u2')).status, 404);
+  assert.equal((await place(mine.id, 'org_b:u1')).status, 404);
+});

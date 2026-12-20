@@ -29,6 +29,7 @@ const { fail } = require('./files-storage');
 const TRASH_DAYS = 30;
 const NAME_MAX = 180;
 const MAX_DEPTH = 20;
+const COPY_MAX = 10000; // itens por cópia
 const BATCH_MAX = 1000;     // itens por ação em lote
 const ZIP_MAX_FILES = 20000;
 const ZIP_TTL_MS = 10 * 60 * 1000;
@@ -180,15 +181,16 @@ function createTree({ pool }) {
 
   /* Fim de um envio, dentro da mesma transação que registra o conteúdo. */
   async function commitFile(c, u, hash, size) {
-    await lockArea(c, u.org_id, u.area);
-    // A pasta pode ter sido excluída durante um envio longo: cai na raiz da área, nunca se perde.
     let parentId = u.parent_id;
-    if (parentId && !(await pathOf(c, u.org_id, parentId))) parentId = null;
-    let node = await sibling(c, u.org_id, u.area, parentId, u.name);
+    const area = (parentId && (await pathOf(c, u.org_id, parentId))?.pop().area) || u.area; // a pasta pode ter ido para outro cliente
+    await lockArea(c, u.org_id, area);
+    // A pasta pode ter sido excluída durante um envio longo: cai na raiz da área, nunca se perde.
+    if (parentId && (await pathOf(c, u.org_id, parentId))?.pop().area !== area) parentId = null;
+    let node = await sibling(c, u.org_id, area, parentId, u.name);
     if (node && node.kind === 'file' && node.hash === hash) return node; // mesmo conteúdo, ou finish repetido
     if (!node || node.kind !== 'file') {
-      const name = node ? await freeName(c, u.org_id, u.area, parentId, u.name) : u.name;
-      node = await insertNode(c, { orgId: u.org_id, area: u.area, parentId, kind: 'file', name, userId: u.user_id });
+      const name = node ? await freeName(c, u.org_id, area, parentId, u.name) : u.name;
+      node = await insertNode(c, { orgId: u.org_id, area, parentId, kind: 'file', name, userId: u.user_id });
     }
     return addVersion(c, node, { hash, size, userId: u.user_id });
   }
@@ -270,17 +272,49 @@ function createTree({ pool }) {
   const trail = (orgId, id) => (ID_RE.test(String(id)) ? pathOf(pool, orgId, id) : null);
 
   /* ── Mudanças ── */
-  async function change(node, { name, parentId, userId }) {
+  async function change(node, { name, parentId, area = node.area, userId }) {
     return tx(async (c) => {
-      await lockArea(c, node.org_id, node.area);
+      for (const a of [...new Set([node.area, area])].sort()) await lockArea(c, node.org_id, a); // sempre na mesma ordem: duas mudanças nunca se travam
       const to = parentId === undefined ? node.parent_id : (parentId || null), as = name === undefined ? node.name : name;
       if (parentId !== undefined) {
-        const path = await folderIn(c, node.org_id, node.area, to);
+        const path = await folderIn(c, node.org_id, area, to);
         if (path.some(p => p.id === node.id)) throw fail('BAD_MOVE', 'Uma pasta não pode ir para dentro dela mesma.');
       }
-      const clash = await sibling(c, node.org_id, node.area, to, as);
+      const clash = await sibling(c, node.org_id, area, to, as);
       if (clash && clash.id !== node.id) throw fail('EXISTS', 'Já existe um item com esse nome aqui.');
+      // Foi para outro cliente ou equipe: leva tudo o que tem dentro, inclusive o que está na lixeira.
+      if (area !== node.area) await c.query(`WITH RECURSIVE down AS (
+          SELECT id FROM file_nodes WHERE id = $1 UNION ALL SELECT k.id FROM file_nodes k JOIN down d ON k.parent_id = d.id)
+        UPDATE file_nodes SET area = $2, parent_id = CASE WHEN id = $1 THEN $3 ELSE parent_id END, name = CASE WHEN id = $1 THEN $4 ELSE name END
+        WHERE id IN (SELECT id FROM down)`, [node.id, area, to, as]);
       return one(c, 'UPDATE file_nodes SET name = $2, parent_id = $3, updated_by = $4, updated_at = $5 WHERE id = $1 RETURNING *', [node.id, as, to, userId, Date.now()]);
+    });
+  }
+  /* Cópia de um arquivo ou de uma pasta inteira. O conteúdo é o mesmo no disco
+     (não ocupa espaço de novo). Leva só a versão atual e nenhum compartilhamento. */
+  async function copy(node, { area, parentId, userId }) {
+    return tx(async (c) => {
+      await lockArea(c, node.org_id, area);
+      const path = await folderIn(c, node.org_id, area, parentId);
+      // Lê tudo antes de gravar: copiar uma pasta para dentro dela mesma não entra em laço.
+      const rows = await all(c, `WITH RECURSIVE down AS (
+          SELECT id, parent_id, kind, name, hash, size, 1 AS d FROM file_nodes WHERE id = $1 AND deleted_at IS NULL
+          UNION ALL SELECT k.id, k.parent_id, k.kind, k.name, k.hash, k.size, down.d + 1 FROM file_nodes k JOIN down ON k.parent_id = down.id WHERE k.deleted_at IS NULL)
+        SELECT * FROM down ORDER BY d LIMIT $2`, [node.id, COPY_MAX + 1]);
+      if (!rows.length) throw fail('BAD_ID', 'Este item não existe mais.');
+      if (rows.length > COPY_MAX) throw fail('BAD_NAME', `O limite é de ${COPY_MAX.toLocaleString('pt-BR')} itens por cópia. Copie em partes.`);
+      if (path.length + rows.reduce((m, r) => (r.kind === 'folder' ? Math.max(m, r.d) : m), 0) > MAX_DEPTH) throw fail('BAD_NAME', `O limite é de ${MAX_DEPTH} pastas, uma dentro da outra.`);
+      const ids = new Map(rows.map(r => [r.id, newId()])), now = Date.now();
+      rows[0].name = await freeName(c, node.org_id, area, parentId, node.name);
+      await c.query(`INSERT INTO file_nodes (id, org_id, area, parent_id, kind, name, version, hash, size, created_by, created_at, updated_by, updated_at)
+        SELECT x.id, $1, $2, x.parent_id, x.kind, x.name, CASE WHEN x.kind = 'file' THEN 1 END, x.hash, x.size, $3, $4, $3, $4
+        FROM UNNEST($5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::bigint[]) AS x (id, parent_id, kind, name, hash, size)`,
+      [node.org_id, area, userId, now, rows.map(r => ids.get(r.id)), rows.map((r, i) => (i ? ids.get(r.parent_id) : parentId || null)), rows.map(r => r.kind), rows.map(r => r.name), rows.map(r => r.hash), rows.map(r => r.size)]);
+      const list = rows.filter(r => r.kind === 'file');
+      await c.query(`INSERT INTO file_versions (node_id, n, org_id, hash, size, created_by, created_at)
+        SELECT x.id, 1, $1, x.hash, x.size, $2, $3 FROM UNNEST($4::text[], $5::text[], $6::bigint[]) AS x (id, hash, size)`,
+      [node.org_id, userId, now, list.map(r => ids.get(r.id)), list.map(r => r.hash), list.map(r => r.size)]);
+      return { id: ids.get(node.id) };
     });
   }
   const trash = (node, userId) => pool.query('UPDATE file_nodes SET deleted_at = $2, deleted_by = $3 WHERE id = $1 AND deleted_at IS NULL', [node.id, Date.now(), userId]);
@@ -305,7 +339,7 @@ function createTree({ pool }) {
     for (const t of ['file_shares', 'file_versions', 'file_nodes', 'file_areas']) await pool.query(`DELETE FROM ${t} WHERE org_id = $1`, [orgId]);
   }
 
-  return { init: () => pool.query(SCHEMA), tx, ensureArea, ensureFolders, createFolder, commitFile, getNode, list, listTrash, versions, version, folders, totals, search, inside, shareFor, sharesOf, sharedWith, sharePerson, unsharePerson, shareLink, unshareLink, byToken, foldersUnder, trail, change, trash, restore, restoreVersion, purgeTrash, purgeOrg };
+  return { init: () => pool.query(SCHEMA), tx, ensureArea, ensureFolders, createFolder, commitFile, getNode, list, listTrash, versions, version, folders, totals, search, inside, shareFor, sharesOf, sharedWith, sharePerson, unsharePerson, shareLink, unshareLink, byToken, foldersUnder, trail, change, copy, trash, restore, restoreVersion, purgeTrash, purgeOrg };
 }
 
 /* ── Rotas ── */
@@ -364,15 +398,17 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
   });
   // A pasta compartilhada em si é de quem compartilhou: quem recebeu muda só o que há dentro.
   const notRoot = (node, a) => { if (a.role !== 'team' && a.root === node.id) throw fail('NO_EDIT', 'Só a equipe dona da pasta pode mudar a própria pasta.'); };
+  /* Destino de mover e copiar. `raw` é o cliente, a equipe ou a pasta
+     compartilhada onde a pessoa está; sem ele, fica onde o item já está. */
+  async function target(req, node, a, to, raw) {
+    const scope = raw ? await scopeOf(req, raw, 'edit') : { area: node.area, root: a.root };
+    const parentId = (await folderOf(req, scope, to)) || null;
+    if (scope.root) await check(req, await tree.getNode(req.org.id, parentId), 'edit');
+    return { area: scope.area, parentId, userId: req.user.id };
+  }
   async function move(req, node, a, to, area) {
     notRoot(node, a);
-    let parentId = to || null;
-    if (a.role !== 'team') {
-      const scope = area ? await scopeOf(req, area, 'edit') : { root: a.root };
-      parentId = await folderOf(req, scope, to);
-      await check(req, await tree.getNode(req.org.id, parentId), 'edit');
-    }
-    return tree.change(node, { parentId, userId: req.user.id });
+    return tree.change(node, await target(req, node, a, to, area));
   }
   const readName = (raw) => { const name = cleanName(raw); if (!name) throw fail('BAD_NAME', 'Informe um nome válido.'); return name; };
 
@@ -417,6 +453,11 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
   }));
   app.delete('/api/files/nodes/:id', guard, withNode('edit', async (req, res, node, a) => { notRoot(node, a); await tree.trash(node, req.user.id); res.json({ deleted: true }); }));
   app.post('/api/files/nodes/:id/restore', guard, withNode('edit', async (req, res, node) => res.json(view(await tree.restore(node))), { trashed: true }));
+  /* Link de um item: onde ele está hoje, do ponto de vista de quem abriu. Vale mesmo depois de mover ou renomear. */
+  app.get('/api/files/nodes/:id/place', guard, withNode('view', (req, res, node, a) => {
+    const folder = node.kind === 'folder' ? node.id : node.parent_id;
+    res.json({ area: a.root ? 's:' + a.root : node.area, folder: folder === a.root ? null : folder, file: node.kind === 'file' ? node.id : null });
+  }));
   app.get('/api/files/nodes/:id/versions', guard, withNode('edit', async (req, res, node) => {
     res.json({ current: node.version, items: (await tree.versions(node.id)).map(v => ({ n: v.n, size: Number(v.size), createdBy: v.created_by, createdAt: Number(v.created_at) })) });
   }));
@@ -434,23 +475,25 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
   const ACTIONS = {
     trash: (req, n, a) => { notRoot(n, a); return tree.trash(n, req.user.id); },
     restore: (req, n) => tree.restore(n),
-    move: (req, n, a) => move(req, n, a, req.body.parentId, req.body.area)
+    move: (req, n, a) => move(req, n, a, req.body.parentId, req.body.area),
+    copy: async (req, n, a) => tree.copy(n, await target(req, n, a, req.body.parentId, req.body.area))
   };
   app.post('/api/files/batch', guard, route(async (req, res) => {
     const b = req.body || {}, act = Object.hasOwn(ACTIONS, b.action) ? ACTIONS[b.action] : null;
     if (!act) return res.status(400).json({ error: 'Ação inválida.' });
-    const done = [], failed = [];
+    const done = [], failed = [], made = []; // made: as cópias criadas
     for (const id of readIds(b.ids)) {
       try {
         const node = await tree.getNode(req.org.id, id, { trashed: b.action === 'restore' });
-        await act(req, node, await check(req, node, 'edit'));
+        const r = await act(req, node, await check(req, node, b.action === 'copy' ? 'view' : 'edit')); // copiar não mexe no original
+        if (b.action === 'copy') made.push(r.id);
         done.push(id);
       } catch (e) {
         if (!e.code || !/^[A-Z_]+$/.test(e.code)) throw e;
         failed.push({ id, error: e.message });
       }
     }
-    res.json({ done, failed });
+    res.json({ done, failed, made });
   }));
 
   /* ── ZIP ── o POST confere tudo e devolve um código; o GET com o código é o
