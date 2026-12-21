@@ -18,4 +18,16 @@ async function pinToExplorer(folder, exe) {
   await reg('HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel', '/v', ID, '/t', 'REG_DWORD', '/d', '1');
   await reg(`HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\${ID}`, '/ve', '/d', 'reWork');
 }
-module.exports = { pinToExplorer };
+// Itens no menu do botão direito (o clássico, "Mostrar mais opções" no
+// Windows 11), só para o que está dentro da pasta reWork (AppliesTo).
+async function addContextMenu(folder, exe) {
+  const only = `System.ItemPathDisplay:~<"${folder}"`;
+  for (const [id, label, flag] of [['reWork.link', 'Copiar link do reWork', '--link'], ['reWork.web', 'Abrir no reWork', '--web']]) {
+    const k = `HKCU\\Software\\Classes\\AllFilesystemObjects\\shell\\${id}`;
+    await reg(k, '/v', 'MUIVerb', '/d', label);
+    await reg(k, '/v', 'Icon', '/d', `${exe},0`);
+    await reg(k, '/v', 'AppliesTo', '/d', only);
+    await reg(k + '\\command', '/ve', '/d', `"${exe}" ${flag} "%1"`);
+  }
+}
+module.exports = { pinToExplorer, addContextMenu };

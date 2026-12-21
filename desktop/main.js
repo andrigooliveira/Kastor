@@ -4,7 +4,7 @@ const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, dialog, sa
 const fs = require('fs');
 const path = require('path');
 const { Manager } = require('./lib/manager');
-const { pinToExplorer } = require('./explorer');
+const { pinToExplorer, addContextMenu } = require('./explorer');
 const updates = require('./updates');
 const MAC = process.platform === 'darwin';
 
@@ -15,7 +15,9 @@ if (TEST) app.setPath('userData', path.join(TEST, 'dados'));
 // do Electron para as notificações do app instalado.
 if (!MAC) app.setAppUserModelId(app.isPackaged && !TEST ? 'br.rework.desktop' : 'br.rework.desktop.dev');
 if (!app.requestSingleInstanceLock()) app.quit(); else app.whenReady().then(start);
-app.on('second-instance', () => show());
+// Outra abertura do app: pelo menu do botão direito do Explorer (--link/--web
+// com o caminho) ou só pedindo a janela.
+app.on('second-instance', (e, argv) => { if (!fromExplorer(argv)) show(); });
 app.on('activate', () => { if (m) show(); }); // clique no ícone do Dock
 app.on('window-all-closed', () => {}); // fechar a janela deixa na bandeja
 
@@ -50,12 +52,13 @@ async function start() {
   m.on('notify', (title, body) => { const n = new Notification({ title, body, icon: asset('app.png') }); n.on('click', () => { show(); go('notifications'); }); n.show(); });
   powerMonitor.on('resume', () => m.wake?.());
   if (app.isPackaged && !TEST && firstTime) setAuto(true);
-  const hidden = process.argv.includes('--oculto') || (MAC && app.getLoginItemSettings().wasOpenedAtLogin);
+  const hidden = process.argv.includes('--oculto') || process.argv.includes('--link') || process.argv.includes('--web') || (MAC && app.getLoginItemSettings().wasOpenedAtLogin);
   if (MAC && hidden) app.dock?.hide();
   await m.start();
   paint(m.state());
   if (!hidden) show();
   pin();
+  fromExplorer(process.argv);
   updates.start({ app, log, enabled: app.isPackaged && !TEST, changed: () => win?.webContents.send('state', view(m.state())), notify: (title, body) => m.notify(title, body) });
 }
 let pinned = '';
@@ -63,6 +66,24 @@ async function pin() {
   if (MAC || !app.isPackaged || TEST || pinned === m.cfg.home) return;
   pinned = m.cfg.home; await fs.promises.mkdir(pinned, { recursive: true });
   await pinToExplorer(pinned, process.execPath).then(() => log('explorer: ' + pinned), e => log('explorer: ' + e.message));
+  await addContextMenu(pinned, process.execPath).catch(e => log('menu do explorer: ' + e.message));
+}
+// Botão direito no Explorer, dentro da pasta reWork: "Copiar link do reWork" e
+// "Abrir no reWork". Responde com uma notificação curta.
+function fromExplorer(argv) {
+  const i = argv.findIndex(a => a === '--link' || a === '--web'); if (i < 0 || !argv[i + 1]) return false;
+  if (!m) return true;
+  const full = path.resolve(argv[i + 1]), at = itemAt(full), url = at && m.webUrl(at.key, at.file);
+  const say = (title, body) => new Notification({ title, body, silent: true, icon: asset('app.png') }).show();
+  if (!url || (at.file && url.endsWith('/files'))) { say('Ainda não está no reWork', `${path.basename(full)} ainda não foi enviado. Espere sincronizar e tente de novo.`); return true; }
+  if (argv[i] === '--web') web(url);
+  else { require('electron').clipboard.writeText(url); say('Link copiado', `O link de ${path.basename(full)} está na área de transferência. Só abre para quem tem acesso no reWork.`); }
+  return true;
+}
+// Item sincronizado num caminho do computador: { key da pasta, caminho relativo }.
+function itemAt(full) {
+  for (const [key, x] of m.roots) { const r = path.relative(x.r.dir, full); if (!r.startsWith('..') && !path.isAbsolute(r)) return { key, file: r }; }
+  return null;
 }
 
 const TEXT = { signedout: 'Não conectado', paused: 'Pausado', offline: 'Sem conexão', empty: 'Nenhuma pasta escolhida', attention: 'Precisa de você', syncing: 'Sincronizando', ok: 'Tudo sincronizado' };
