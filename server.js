@@ -2377,6 +2377,14 @@ app.get('/api/download/windows', (req, res) => { res.set('Cache-Control', 'no-st
 // Mac: mesmo esquema, com o .dmg (DESKTOP_MAC_URL troca o endereço).
 const DESKTOP_MAC_URL = process.env.DESKTOP_MAC_URL || 'https://github.com/andrigooliveira/Kastor/releases/latest/download/reWork-Mac.dmg';
 app.get('/api/download/mac', (req, res) => { res.set('Cache-Control', 'no-store'); res.redirect(302, DESKTOP_MAC_URL); });
+// Foto de perfil para o app do computador: o token dele só vale em /api/files,
+// então a foto (que fica em /uploads) sai por aqui. Só imagem, só a da pessoa.
+app.get('/api/files/sync/avatar', requireAuth, (req, res) => {
+  const m = /^\/uploads\/([A-Za-z0-9_.\-]+\.(?:png|jpe?g|webp|gif))$/i.exec(String(req.user.avatar || ''));
+  const f = m && path.join(UPLOADS_DIR, m[1]);
+  if (!f || !fs.existsSync(f)) return res.status(404).json({ error: 'Sem foto.' });
+  res.set('Cache-Control', 'private, max-age=3600'); res.set('X-Content-Type-Options', 'nosniff'); res.sendFile(f);
+});
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, uptime: Math.round(process.uptime()), ts: nowISO(), build: BUILD_SHA });
 });
@@ -7579,7 +7587,7 @@ try {
     // App do computador (files-sync.js)
     areaName: (area) => ((area[0] === 'w' ? db.workspaces : db.clients) || []).find(x => x.id === area.slice(2))?.name || '',
     syncInfo: (req) => ({
-      user: { id: req.user.id, name: req.user.name },
+      user: { id: req.user.id, name: req.user.name, avatar: /^\/uploads\//.test(req.user.avatar || '') ? '/api/files/sync/avatar?v=' + _avatarVersion(req.user.avatar) : null },
       orgs: tenancy.activeMemberships(req.user.id).filter(m => orgs.has(m.orgId)).map(m => ({ id: m.orgId, name: (tenancy.orgById(m.orgId) || {}).name || '' }))
     }),
     areaInfo: (user) => {

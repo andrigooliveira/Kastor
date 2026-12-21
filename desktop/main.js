@@ -17,7 +17,7 @@ if (!MAC) app.setAppUserModelId(app.isPackaged && !TEST ? 'br.rework.desktop' : 
 if (!app.requestSingleInstanceLock()) app.quit(); else app.whenReady().then(start);
 // Outra abertura do app: pelo menu do botão direito do Explorer (--link/--web
 // com o caminho) ou só pedindo a janela.
-app.on('second-instance', (e, argv) => { if (!fromExplorer(argv)) show(); });
+app.on('second-instance', (e, argv) => { log('abertura: ' + JSON.stringify(argv)); if (!fromExplorer(argv)) show(); });
 app.on('activate', () => { if (m) show(); }); // clique no ícone do Dock
 app.on('window-all-closed', () => {}); // fechar a janela deixa na bandeja
 
@@ -71,12 +71,16 @@ async function pin() {
 // Botão direito no Explorer, dentro da pasta reWork: "Copiar link do reWork" e
 // "Abrir no reWork". Responde com uma notificação curta.
 function fromExplorer(argv) {
-  const i = argv.findIndex(a => a === '--link' || a === '--web'); if (i < 0 || !argv[i + 1]) return false;
+  // O Chromium reordena a linha de comando ao repassar para a instância aberta:
+  // as opções dele entram no meio e o caminho vai para o fim. Por isso o caminho
+  // é o último argumento absoluto, não o que vem logo depois de --link.
+  const flag = argv.find(a => a === '--link' || a === '--web'), target = [...argv].slice(1).reverse().find(a => !a.startsWith('-') && path.isAbsolute(a));
+  if (!flag || !target) return false;
   if (!m) return true;
-  const full = path.resolve(argv[i + 1]), home = !path.relative(m.cfg.home, full), at = itemAt(full), url = home ? m.cfg.server + '/files' : at && m.webUrl(at.key, at.file);
+  const full = path.resolve(target), home = !path.relative(m.cfg.home, full), at = itemAt(full), url = home ? m.cfg.server + '/files' : at && m.webUrl(at.key, at.file);
   const say = (title, body) => new Notification({ title, body, silent: true, icon: asset('app.png') }).show();
   if (!url || (!home && at.file && url.endsWith('/files'))) { say('Ainda não está no reWork', `${path.basename(full)} ainda não foi enviado. Espere sincronizar e tente de novo.`); return true; }
-  if (argv[i] === '--web') web(url);
+  if (flag === '--web') web(url);
   else { require('electron').clipboard.writeText(url); say('Link copiado', `O link de ${path.basename(full)} está na área de transferência. Só abre para quem tem acesso no reWork.`); }
   return true;
 }

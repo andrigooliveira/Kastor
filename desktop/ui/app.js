@@ -139,11 +139,13 @@ function settings() {
     <div class="group"><label class="srow"><span class="t"><span>Abrir ao ligar o computador</span><small>O reWork fica ${S.os === 'mac' ? 'na barra de menus' : 'ao lado do relógio'} e sincroniza sem você abrir.</small></span><input type="checkbox" class="switch" data-auto ${S.auto ? 'checked' : ''} ${S.auto === null ? 'disabled' : ''}></label>
     <div class="srow"><span class="t"><span>Sincronização</span><small>${S.phase === 'paused' ? 'Pausada.' : 'Ligada.'} Pausar não apaga nada, só espera.</small></span><button class="btn sm" data-do="pause" data-arg="${J({ on: S.phase !== 'paused' })}">${S.phase === 'paused' ? 'Continuar' : 'Pausar'}</button></div></div>
     <h2 class="h">Conta</h2>
-    <div class="group"><div class="srow"><span class="avatar">${esc(initials())}</span><span class="t"><span>${esc(S.user?.name || '')}</span><small>${esc(S.server)}</small></span><button class="btn sm" data-do="openWeb">Abrir o reWork</button><button class="btn sm" data-do="signOut">Desconectar</button></div></div>
+    <div class="group"><div class="srow"><span class="avatar">${face()}</span><span class="t"><span>${esc(S.user?.name || '')}</span><small>${esc(S.server)}</small></span><button class="btn sm" data-do="openWeb">Abrir o reWork</button><button class="btn sm" data-do="signOut">Desconectar</button></div></div>
     <p class="ver">reWork para ${S.os === 'mac' ? 'Mac' : 'Windows'} ${esc(S.version)} · ${S.update ? `<button class="link" data-do="update">${S.update.ready ? `Reiniciar para atualizar (${esc(S.update.version)})` : `Baixar a versão ${esc(S.update.version)}`}</button> · ` : ''}<button class="link" data-do="openLog">Registro do app</button></p>
   </div></section>`;
 }
 const initials = () => (S.user?.name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+// Foto de perfil do reWork quando houver; senão, as iniciais.
+const face = () => S.photo ? `<img src="${esc(S.photo)}" alt="">` : esc(initials());
 
 /* ── Escolher ── */
 async function openChoose() {
@@ -225,7 +227,7 @@ function shell(content) {
     <div class="search">${ic('search')}<input type="text" id="q" placeholder="Pesquisar nos seus arquivos" aria-label="Pesquisar nos seus arquivos" value="${esc(q)}" spellcheck="false">${q ? `<button class="icon sm" data-do="clearSearch" aria-label="Limpar a busca">${ic('x')}</button>` : ''}</div>
     <button class="icon" data-do="pause" data-arg="${J({ on: S.phase !== 'paused' })}" title="${S.phase === 'paused' ? 'Continuar a sincronizar' : 'Pausar a sincronização'}" aria-label="${S.phase === 'paused' ? 'Continuar a sincronizar' : 'Pausar a sincronização'}">${ic(S.phase === 'paused' ? 'play' : 'pause')}</button>
     <button class="icon ${page === 'settings' && !q ? 'on' : ''}" data-go="settings" title="Preferências" aria-label="Preferências">${ic('gear')}</button>
-    <button class="avatar" data-go="settings" title="${esc(S.user?.name || '')}" aria-label="Conta: ${esc(S.user?.name || '')}">${esc(initials())}</button></header>
+    <button class="avatar" data-go="settings" title="${esc(S.user?.name || '')}" aria-label="Conta: ${esc(S.user?.name || '')}">${face()}</button></header>
     <div class="layer"><main class="page ${q ? 'results' : page}">${ui.error && page !== 'choose' ? `<div class="note"><span class="note-ic">${ic('alert')}</span><div><p class="err">${esc(ui.error)}</p></div></div>` : ''}${content}</main></div></div>`;
 }
 

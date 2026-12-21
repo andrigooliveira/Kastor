@@ -96,6 +96,7 @@ class Manager extends EventEmitter {
       this.cfg.roots = [];
     }
     this.user = me.user; this.orgs = me.orgs;
+    this.loadPhoto(me.user.avatar);
     await this.saveCfg(); this.changed();
   }
 
@@ -140,7 +141,7 @@ class Manager extends EventEmitter {
   async signOut() {
     const api = this.api();
     for (const k of [...this.roots.keys()]) this.unmount(k);
-    this.cfg.roots = []; this.token = null; this.user = null; this.orgs = []; this.activity = []; this.notices = []; this.okAt = 0; this.saveHistory();
+    this.cfg.roots = []; this.token = null; this.user = null; this.photo = null; this.photoSrc = null; this.orgs = []; this.activity = []; this.notices = []; this.okAt = 0; this.saveHistory();
     await this.saveCfg(); this.changed();
     await api.json('POST', '/api/logout', {}).catch(() => {});
   }
@@ -310,13 +311,25 @@ class Manager extends EventEmitter {
     this.closed = true; clearTimeout(this.pollTimer); this.wake?.(); this.stopper.abort(new Error('fechando')); for (const k of [...this.roots.keys()]) this.unmount(k); }
 
   /* ── O que a tela mostra ── */
+  // Foto de perfil (rota do servidor só para o app). Fica na memória; vem de novo quando muda.
+  async loadPhoto(src) {
+    if (!src) { this.photo = null; this.photoSrc = null; return this.changed(); }
+    if (src === this.photoSrc) return;
+    this.photoSrc = src;
+    try {
+      const r = await this.api().raw('GET', src, { timeout: 20000 }), type = r.headers.get('content-type') || '';
+      if (!/^image\/(png|jpeg|webp|gif)/.test(type)) throw new Error('tipo ' + type);
+      const b = Buffer.from(await r.arrayBuffer()); if (b.length > 3e6) throw new Error('grande demais');
+      this.photo = `data:${type.split(';')[0]};base64,${b.toString('base64')}`; this.changed();
+    } catch (e) { this.photoSrc = null; this.log('foto: ' + e.message); }
+  }
   changed() { if (this.tick) return; this.tick = setTimeout(() => { this.tick = null; this.emit('state', this.state()); }, 200); }
   state() {
     const roots = [...this.roots].map(([key, x]) => ({ key, org: x.r.org, name: x.r.name, dir: x.r.dir, ...x.sync.snapshot() }));
     const any = (...s) => roots.some(r => s.includes(r.status)), issues = roots.reduce((n, r) => n + r.issues.length, 0);
     const phase = !this.token ? 'signedout' : this.cfg.paused ? 'paused' : !this.online ? 'offline' : !roots.length ? 'empty' : any('missing', 'hold', 'gone') ? 'attention'
       : roots.some(r => r.active.length || r.left?.files) || any('syncing') && roots.some(r => !r.files) ? 'syncing' : any('error') || issues || this.loose.length ? 'attention' : 'ok';
-    return { phase, server: this.cfg.server, home: this.cfg.home, user: this.user, orgs: this.orgs, roots, issues, loose: this.loose, activity: this.activity, notices: this.notices, unread: this.notices.filter(n => !n.read).length, okAt: this.okAt, left: roots.reduce((t, r) => ({ files: t.files + (r.left ? r.left.files + r.active.length : 0), bytes: t.bytes + (r.left?.bytes || 0) }), { files: 0, bytes: 0 }) };
+    return { phase, server: this.cfg.server, home: this.cfg.home, user: this.user, photo: this.photo || null, orgs: this.orgs, roots, issues, loose: this.loose, activity: this.activity, notices: this.notices, unread: this.notices.filter(n => !n.read).length, okAt: this.okAt, left: roots.reduce((t, r) => ({ files: t.files + (r.left ? r.left.files + r.active.length : 0), bytes: t.bytes + (r.left?.bytes || 0) }), { files: 0, bytes: 0 }) };
   }
 }
 module.exports = { Manager, localName };

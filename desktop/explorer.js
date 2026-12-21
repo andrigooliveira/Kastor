@@ -19,11 +19,14 @@ async function pinToExplorer(folder, exe) {
   await reg(`HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\${ID}`, '/ve', '/d', 'reWork');
 }
 // Itens no menu do botão direito (o clássico, "Mostrar mais opções" no
-// Windows 11): em arquivos e pastas (%1) e no fundo da pasta aberta (%V).
-// AppliesTo limita à pasta reWork. ParsingPath, não ItemPathDisplay: este vem
-// traduzido ("C:\Usuários\...") e não bate com o caminho real.
-const MENU = [['AllFilesystemObjects', '%1'], ['Directory\\Background', '%V']];
+// Windows 11), em arquivos e pastas. AppliesTo limita à pasta reWork.
+// ParsingPath, não ItemPathDisplay: este vem traduzido ("C:\Usuários\...").
+// O fundo da pasta (Directory\Background) ignora AppliesTo e esconde o item
+// sempre; fica para a extensão nativa. A 0.3.2 registrou lá: apaga.
+const MENU = [['AllFilesystemObjects', '%1']];
+const del = (k) => new Promise(ok => execFile('reg', ['delete', k, '/f'], { windowsHide: true }, () => ok()));
 async function addContextMenu(folder, exe) {
+  for (const id of ['reWork.link', 'reWork.web']) await del(`HKCU\\Software\\Classes\\Directory\\Background\\shell\\${id}`);
   const only = `System.ParsingPath:~<"${folder}"`;
   for (const [where, arg] of MENU) for (const [id, label, flag] of [['reWork.link', 'Copiar link do reWork', '--link'], ['reWork.web', 'Abrir no reWork', '--web']]) {
     const k = `HKCU\\Software\\Classes\\${where}\\shell\\${id}`;
