@@ -2374,6 +2374,9 @@ const BUILD_SHA = String(process.env.BUILD_SHA || process.env.RENDER_GIT_COMMIT 
    DESKTOP_WINDOWS_URL troca o endereço sem mexer no código. */
 const DESKTOP_WINDOWS_URL = process.env.DESKTOP_WINDOWS_URL || 'https://github.com/andrigooliveira/Kastor/releases/latest/download/reWork-Instalador.exe';
 app.get('/api/download/windows', (req, res) => { res.set('Cache-Control', 'no-store'); res.redirect(302, DESKTOP_WINDOWS_URL); });
+// Mac: mesmo esquema, com o .dmg (DESKTOP_MAC_URL troca o endere�o).
+const DESKTOP_MAC_URL = process.env.DESKTOP_MAC_URL || 'https://github.com/andrigooliveira/Kastor/releases/latest/download/reWork-Mac.dmg';
+app.get('/api/download/mac', (req, res) => { res.set('Cache-Control', 'no-store'); res.redirect(302, DESKTOP_MAC_URL); });
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, uptime: Math.round(process.uptime()), ts: nowISO(), build: BUILD_SHA });
 });

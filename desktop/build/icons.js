@@ -17,5 +17,14 @@ const png = (n) => sharp(svg, { density: 300 }).resize(n, n).png().toBuffer();
     let i = sharp(await png(n)); if (c) i = i.composite([{ input: dot(c, n) }]); else i = i.grayscale();
     await i.png().toFile(path.join(out, `tray-${name}${x}.png`));
   }
+  // Mac: ícone do app em 1024 (com margem, como os do macOS) e o da barra de
+  // menus em "Template" (preto com transparência; o sistema pinta claro ou escuro).
+  const big = await sharp(svg, { density: 600 }).resize(824, 824).png().toBuffer();
+  await sharp({ create: { width: 1024, height: 1024, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: big, left: 100, top: 100 }]).png().toFile(path.join(__dirname, 'icon-mac.png'));
+  const mark = fs.readFileSync(path.join(pub, 'rework_logo.svg'));
+  for (const [n, x] of [[18, ''], [36, '@2x']]) {
+    const alpha = await sharp(mark, { density: 300 }).resize(n, n, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).ensureAlpha().extractChannel('alpha').raw().toBuffer();
+    await sharp({ create: { width: n, height: n, channels: 3, background: '#000' } }).joinChannel(alpha, { raw: { width: n, height: n, channels: 1 } }).png().toFile(path.join(out, `trayTemplate${x}.png`));
+  }
   for (const f of ['geist-latin.woff2', 'geist-latin-ext.woff2']) fs.copyFileSync(path.join(pub, 'fonts', f), path.join(__dirname, '../ui', f));
 })();

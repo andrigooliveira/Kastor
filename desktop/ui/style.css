@@ -78,7 +78,13 @@ label.f { display: grid; gap: 6px; font-weight: 600; font-size: 12px; color: var
 /* Lateral (como a sidebar da web) */
 .side { width: 236px; flex: none; display: flex; flex-direction: column; background: var(--sidebar); }
 .brand { height: 72px; display: flex; align-items: center; padding: 0 20px; flex: none; border-bottom: 1px solid var(--hairline); }
-.side-body { padding: 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+.side-body { flex: 1; min-height: 0; padding: 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+.upd { margin-top: auto; padding: 12px; border-radius: var(--radius); background: var(--accent-dim); display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-dim); }
+.upd b { color: var(--text); font-size: 13px; }
+.upd .btn { margin-top: 6px; align-self: flex-start; }
+/* Mac: os três botões da janela ficam à esquerda, na faixa do logo. */
+.mac .brand { padding-left: 92px; }
+.mac .top { padding-right: 24px; }
 .big { width: 100%; justify-content: flex-start; padding: 10px 14px; gap: 10px; }
 nav { display: flex; flex-direction: column; gap: 2px; }
 .nav { position: relative; display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 8px 0 10px; border-radius: var(--radius-sm); color: var(--text-dim); font-weight: 500; transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }

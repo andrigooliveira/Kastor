@@ -13,7 +13,7 @@
    Regras que protegem os arquivos:
    - Pasta que sumiu inteira, disco desconectado ou erro de leitura nunca são
      lidos como "a pessoa excluiu".
-   - Nada do computador é apagado de vez: vai para a Lixeira do Windows.
+   - Nada do computador é apagado de vez: vai para a Lixeira.
    - Excluir no servidor só vale se lá ainda estiver o que a pessoa tinha.
    - Muitas exclusões de uma vez esperam a pessoa confirmar.
    - Um download só entra no lugar depois de conferido byte a byte.

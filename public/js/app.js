@@ -7950,6 +7950,9 @@ function _flPaint() {
     : t && t.files ? `${_flCount(t.files)} · ${_orgBytes(t.bytes)}` : 'As pastas de cada cliente e da equipe, num lugar só.';
   $('fl-actions').hidden = !own || !d || !!d.error || !edit;
   $('fl-app').hidden = inside;
+  // Botão do app do sistema de quem está vendo: Mac para Mac, Windows para o resto.
+  const onMac = /Mac/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+  $('fl-app-mac').hidden = !onMac; $('fl-app-win').hidden = onMac;
   $('fl-share-btn').hidden = !team || !path.length || searching;
   $('fl-share-btn').classList.toggle('is-on', !!d?.shared);
   $('fl-trash-btn').hidden = !own || _fl.area[0] === 's';

@@ -1,15 +1,16 @@
 {
   "name": "rework-desktop",
   "productName": "reWork",
-  "version": "0.2.1",
-  "description": "reWork para Windows: sincroniza o reWork Arquivos com uma pasta do computador",
+  "version": "0.3.0",
+  "description": "reWork para Windows e Mac: sincroniza o reWork Arquivos com uma pasta do computador",
   "author": "reWork",
   "private": true,
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "icons": "node build/icons.js",
-    "dist": "electron-builder --win nsis --x64 --publish never"
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "electron-builder --mac dmg --universal --publish never"
   },
   "devDependencies": {
     "electron": "45.8.2",
@@ -17,10 +18,25 @@
   },
   "build": {
     "appId": "br.rework.desktop",
-    "directories": { "output": "dist" },
-    "files": ["main.js", "preload.js", "explorer.js", "lib/**", "ui/**", "assets/**"],
-    "electronLanguages": ["pt-BR", "en-US"],
-    "win": { "icon": "assets/app.ico" },
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "explorer.js",
+      "updates.js",
+      "lib/**",
+      "ui/**",
+      "assets/**"
+    ],
+    "electronLanguages": [
+      "pt-BR",
+      "en-US"
+    ],
+    "win": {
+      "icon": "assets/app.ico"
+    },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
@@ -28,6 +44,33 @@
       "shortcutName": "reWork",
       "runAfterFinish": true,
       "include": "build/installer.nsh"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/andrigooliveira/Kastor/releases/latest/download"
+      }
+    ],
+    "mac": {
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "reWork-Mac-${version}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "reWork"
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

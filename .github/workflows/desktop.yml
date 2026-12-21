@@ -1,15 +1,18 @@
 # ────────────────────────────────────────────────────────────────
-# reWork para Windows — gera o instalador e publica como release.
+# reWork para Windows e Mac — gera os instaladores e publica como release.
 #
 # Dispara quando a versão em desktop/package.json muda na main (ou à mão).
-# Cada versão vira a release "desktop-v<versão>" com dois arquivos:
-#   reWork-Instalador.exe          nome fixo: o botão "Baixar app para
-#                                  Windows" em /files aponta para a release
-#                                  mais recente com este nome
-#   reWork-Instalador-<versão>.exe o mesmo, com a versão no nome
+# Cada versão vira a release "desktop-v<versão>" (a mais recente fica "Latest"):
+#   reWork-Instalador.exe            nome fixo: o botão "Baixar app" em /files
+#   reWork-Mac.dmg                   aponta para a release mais recente com
+#                                    estes nomes
+#   reWork-Instalador-<versão>.exe   os mesmos, com a versão no nome
+#   reWork-Mac-<versão>.dmg
+#   latest.yml + .blockmap           o app do Windows lê daqui para se
+#                                    atualizar sozinho (electron-updater)
 # Se a release da versão já existe, não faz nada (suba a versão para publicar).
 # ────────────────────────────────────────────────────────────────
-name: Desktop Windows
+name: Desktop
 
 on:
   push:
@@ -21,11 +24,29 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-windows
+  group: desktop-release
   cancel-in-progress: false
 
 jobs:
-  build:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      exists: ${{ steps.v.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versão
+        id: v
+        run: |
+          V=$(node -p "require('./desktop/package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "desktop-v$V" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  windows:
+    needs: version
+    if: needs.version.outputs.exists != '1'
     runs-on: windows-latest
     defaults:
       run:
@@ -33,38 +54,69 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-
-      - name: Versão
-        id: v
-        run: |
-          V=$(node -p "require('./package.json').version")
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          if gh release view "desktop-v$V" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
-        env:
-          GH_TOKEN: ${{ github.token }}
-
       - uses: actions/setup-node@v4
-        if: steps.v.outputs.exists != '1'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-
       - name: Gerar o instalador
-        if: steps.v.outputs.exists != '1'
         run: |
           npm ci
-          npx electron-builder --win --publish never
-          cp "dist/reWork-Instalador-${{ steps.v.outputs.version }}.exe" dist/reWork-Instalador.exe
+          npx electron-builder --win nsis --x64 --publish never
+          cp "dist/reWork-Instalador-${{ needs.version.outputs.version }}.exe" dist/reWork-Instalador.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.blockmap
+            desktop/dist/latest.yml
 
-      - name: Publicar a release
-        if: steps.v.outputs.exists != '1'
+  mac:
+    needs: version
+    if: needs.version.outputs.exists != '1'
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      # Sem conta de desenvolvedor da Apple: assinatura "ad-hoc" (identity "-"
+      # no package.json). O Mac pede liberação em Privacidade e Segurança na
+      # primeira vez.
+      - name: Gerar o .dmg
         run: |
-          V=${{ steps.v.outputs.version }}
-          gh release create "desktop-v$V" \
-            "dist/reWork-Instalador.exe" "dist/reWork-Instalador-$V.exe" \
-            --title "reWork para Windows $V" \
-            --notes "Instalador do app de sincronização do reWork Arquivos para Windows. Sem assinatura digital por enquanto: o Windows pede confirmação na primeira vez." \
+          npm ci
+          npx electron-builder --mac dmg --universal --publish never
+          cp "dist/reWork-Mac-${{ needs.version.outputs.version }}.dmg" dist/reWork-Mac.dmg
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: desktop/dist/*.dmg
+
+  release:
+    needs: [version, windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publicar a release
+        run: |
+          V=${{ needs.version.outputs.version }}
+          ls -la out
+          gh release create "desktop-v$V" out/* \
+            --title "reWork $V (Windows e Mac)" \
+            --notes "App de sincronização do reWork Arquivos. Sem assinatura digital por enquanto: o Windows pede confirmação na primeira vez; no Mac, libere em Ajustes › Privacidade e Segurança. No Windows, as próximas versões chegam sozinhas pelo app." \
             --latest
         env:
           GH_TOKEN: ${{ github.token }}

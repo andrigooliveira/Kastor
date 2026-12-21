@@ -1,16 +1,22 @@
-/* reWork para Windows: bandeja, janela e ligação com o gerenciador (lib/). */
+/* reWork para Windows e Mac: bandeja (barra de menus no Mac), janela,
+   atualizações e ligação com o gerenciador (lib/). */
 const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, dialog, safeStorage, nativeImage, nativeTheme, powerMonitor, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { Manager } = require('./lib/manager');
 const { pinToExplorer } = require('./explorer');
+const updates = require('./updates');
+const MAC = process.platform === 'darwin';
 
 // REWORK_TESTE: pasta de teste. Nada fora dela é tocado (registro, início automático).
 const TEST = process.env.REWORK_TESTE || '';
 if (TEST) app.setPath('userData', path.join(TEST, 'dados'));
-app.setAppUserModelId('br.rework.desktop');
+// Rodando pelo código (electron.exe), outro id: senão o Windows guarda o ícone
+// do Electron para as notificações do app instalado.
+if (!MAC) app.setAppUserModelId(app.isPackaged && !TEST ? 'br.rework.desktop' : 'br.rework.desktop.dev');
 if (!app.requestSingleInstanceLock()) app.quit(); else app.whenReady().then(start);
 app.on('second-instance', () => show());
+app.on('activate', () => { if (m) show(); }); // clique no ícone do Dock
 app.on('window-all-closed', () => {}); // fechar a janela deixa na bandeja
 
 const asset = (f) => path.join(__dirname, 'assets', f);
@@ -27,40 +33,50 @@ process.on('unhandledRejection', (e) => log('rejeição: ' + (e?.stack || e)));
 process.on('uncaughtException', (e) => log('erro: ' + (e?.stack || e)));
 
 async function start() {
-  Menu.setApplicationMenu(null);
-  if (!safeStorage.isEncryptionAvailable()) { dialog.showErrorBox('reWork', 'O Windows não liberou o cofre de senhas. Reinicie o computador e tente de novo.'); return app.quit(); }
+  // No Mac o menu do app precisa existir: sem ele, Cmd+C, Cmd+V e Cmd+Q param.
+  Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
+  if (!safeStorage.isEncryptionAvailable()) { dialog.showErrorBox('reWork', MAC ? 'O Mac não liberou as Chaves (Keychain). Reinicie o computador e tente de novo.' : 'O Windows não liberou o cofre de senhas. Reinicie o computador e tente de novo.'); return app.quit(); }
   m = new Manager({
     configFile: path.join(app.getPath('userData'), 'config.json'), ...(TEST ? { home: path.join(TEST, 'reWork') } : {}),
     seal: (s) => safeStorage.encryptString(s).toString('base64'), open: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')),
-    trash: (f) => shell.trashItem(f), agent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) reWork-Desktop/${app.getVersion()}`, log
+    trash: (f) => shell.trashItem(f), agent: `Mozilla/5.0 (${MAC ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) reWork-Desktop/${app.getVersion()}`, log
   });
   const firstTime = !fs.existsSync(path.join(app.getPath('userData'), 'config.json'));
-  tray = new Tray(asset('tray-off.png'));
-  tray.on('click', show); tray.on('right-click', () => tray.popUpContextMenu(menu()));
+  // No Mac o ícone da barra de menus é "Template": o sistema pinta claro ou escuro.
+  tray = new Tray(asset(MAC ? 'trayTemplate.png' : 'tray-off.png'));
+  if (MAC) tray.on('click', () => tray.popUpContextMenu(menu()));
+  else { tray.on('click', show); tray.on('right-click', () => tray.popUpContextMenu(menu())); }
   m.on('state', (s) => { paint(s); win?.webContents.send('state', view(s)); });
   m.on('notify', (title, body) => { const n = new Notification({ title, body, icon: asset('app.png') }); n.on('click', () => { show(); go('notifications'); }); n.show(); });
   powerMonitor.on('resume', () => m.wake?.());
-  if (app.isPackaged && !TEST && firstTime) app.setLoginItemSettings({ openAtLogin: true, name: 'br.rework.desktop', args: ['--oculto'] });
+  if (app.isPackaged && !TEST && firstTime) setAuto(true);
+  const hidden = process.argv.includes('--oculto') || (MAC && app.getLoginItemSettings().wasOpenedAtLogin);
+  if (MAC && hidden) app.dock?.hide();
   await m.start();
   paint(m.state());
-  if (!process.argv.includes('--oculto')) show();
+  if (!hidden) show();
   pin();
+  updates.start({ app, log, enabled: app.isPackaged && !TEST, changed: () => win?.webContents.send('state', view(m.state())), notify: (title, body) => m.notify(title, body) });
 }
 let pinned = '';
 async function pin() {
-  if (!app.isPackaged || TEST || pinned === m.cfg.home) return;
+  if (MAC || !app.isPackaged || TEST || pinned === m.cfg.home) return;
   pinned = m.cfg.home; await fs.promises.mkdir(pinned, { recursive: true });
-  await pinToExplorer(pinned, process.execPath).catch(e => log('explorer: ' + e.message));
+  await pinToExplorer(pinned, process.execPath).then(() => log('explorer: ' + pinned), e => log('explorer: ' + e.message));
 }
 
 const TEXT = { signedout: 'Não conectado', paused: 'Pausado', offline: 'Sem conexão', empty: 'Nenhuma pasta escolhida', attention: 'Precisa de você', syncing: 'Sincronizando', ok: 'Tudo sincronizado' };
 const ICON = { ok: 'ok', syncing: 'sync', attention: 'alert' };
 function paint(s) {
   const now = `${s.phase} ${s.left.files}`; if (now === lastTray) return; lastTray = now;
-  tray.setImage(nativeImage.createFromPath(asset(`tray-${ICON[s.phase] || 'off'}.png`)));
+  if (!MAC) tray.setImage(nativeImage.createFromPath(asset(`tray-${ICON[s.phase] || 'off'}.png`)));
   tray.setToolTip(`reWork: ${TEXT[s.phase]}${s.phase === 'syncing' && s.left.files ? `, ${s.left.files === 1 ? 'falta 1 arquivo' : `faltam ${s.left.files} arquivos`}` : ''}`);
 }
-const auto = () => app.getLoginItemSettings({ name: 'br.rework.desktop', args: ['--oculto'] }).openAtLogin;
+// Abrir ao ligar: no Windows com --oculto (vai direto para a bandeja); no Mac o
+// sistema diz se abriu no login (wasOpenedAtLogin).
+const LOGIN = MAC ? {} : { name: 'br.rework.desktop', args: ['--oculto'] };
+const auto = () => app.getLoginItemSettings(LOGIN).openAtLogin;
+const setAuto = (on) => app.setLoginItemSettings({ openAtLogin: !!on, ...LOGIN });
 function menu() {
   const s = m.state(), on = s.phase !== 'signedout';
   return Menu.buildFromTemplate([
@@ -69,7 +85,8 @@ function menu() {
     { label: 'Abrir o reWork no navegador', enabled: on, click: () => openWeb() },
     { label: 'Mostrar a janela', click: show }, { label: 'Preferências', enabled: on, click: () => { show(); go('settings'); } }, { type: 'separator' },
     { label: s.phase === 'paused' ? 'Continuar a sincronizar' : 'Pausar', enabled: on, click: () => m.pause(s.phase !== 'paused') },
-    { label: 'Abrir ao ligar o computador', type: 'checkbox', checked: auto(), enabled: app.isPackaged && !TEST, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked, name: 'br.rework.desktop', args: ['--oculto'] }) },
+    { label: 'Abrir ao ligar o computador', type: 'checkbox', checked: auto(), enabled: app.isPackaged && !TEST, click: (i) => setAuto(i.checked) },
+    ...(updates.ready() ? [{ type: 'separator' }, { label: `Reiniciar para atualizar (${updates.info().version})`, click: () => updates.install(() => { quitting = true; m.close(); }) }] : []),
     { type: 'separator' }, { label: 'Sair', click: quit }
   ]);
 }
@@ -84,25 +101,28 @@ let wantPage = null;
 function go(p) { if (win && !win.webContents.isLoading()) win.webContents.send('go', p); else wantPage = p; }
 // Mesma cor da lateral do reWork (--sidebar), para os botões da janela se misturarem.
 const chrome = () => nativeTheme.shouldUseDarkColors ? { color: '#17171c', symbolColor: '#b8b8b8', height: 40 } : { color: '#fafafb', symbolColor: '#4a4a55', height: 40 };
-nativeTheme.on('updated', () => { if (win) { win.setTitleBarOverlay(chrome()); win.setBackgroundColor(chrome().color); } });
+nativeTheme.on('updated', () => { if (win) { if (!MAC) win.setTitleBarOverlay(chrome()); win.setBackgroundColor(chrome().color); } });
 function show() {
+  if (MAC) app.dock?.show();
   if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return; }
   const a = screen.getPrimaryDisplay().workArea, W = Math.min(960, a.width - 40), H = Math.min(680, a.height - 40);
   win = new BrowserWindow({
     width: W, height: H, x: a.x + Math.round((a.width - W) / 2), y: a.y + Math.round((a.height - H) / 2), minWidth: 760, minHeight: 520, maximizable: false, fullscreenable: false,
-    titleBarStyle: 'hidden', titleBarOverlay: chrome(),
-    title: 'reWork', icon: asset('app.ico'), show: false, backgroundColor: chrome().color,
+    // Windows: botões da janela desenhados por cima, na cor da lateral. Mac: os
+    // três botões ficam na lateral, ao lado do logo.
+    ...(MAC ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 28 } } : { titleBarStyle: 'hidden', titleBarOverlay: chrome(), icon: asset('app.ico') }),
+    title: 'reWork', show: false, backgroundColor: chrome().color,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false }
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.once('ready-to-show', () => win.show());
   win.webContents.on('did-finish-load', () => { if (wantPage) { win.webContents.send('go', wantPage); wantPage = null; } });
-  win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
+  win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); if (MAC) app.dock?.hide(); } });
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
 }
 
-const view = (s) => ({ ...s, version: app.getVersion(), auto: app.isPackaged && !TEST ? auto() : null, activity: s.activity.slice(0, 200).map(({ full, ...a }, i) => ({ ...a, i })) });
+const view = (s) => ({ ...s, version: app.getVersion(), os: MAC ? 'mac' : 'win', update: updates.info(), auto: app.isPackaged && !TEST ? auto() : null, activity: s.activity.slice(0, 200).map(({ full, ...a }, i) => ({ ...a, i })) });
 // Caminho de um item dentro de uma das pastas sincronizadas; fora delas, nada.
 function fileOf(key, file) {
   const x = m.roots.get(key); if (!x) return null;
@@ -111,7 +131,7 @@ function fileOf(key, file) {
 }
 const openFile = (f) => { if (!f) return; if (fs.existsSync(f)) shell.openPath(f); else shell.openPath(path.dirname(f)); };
 const reveal = (f) => { if (!f) return; if (fs.existsSync(f)) shell.showItemInFolder(f); else shell.openPath(path.dirname(f)); };
-// Ícone do tipo de arquivo que o próprio Windows usa (Illustrator, Photoshop...).
+// Ícone do tipo de arquivo que o próprio sistema usa (Illustrator, Photoshop...).
 const icons = new Map();
 async function iconOf(f) {
   const ext = path.extname(f).toLowerCase() || '(sem)';
@@ -160,7 +180,7 @@ const DO = {
     const f = fileOf(key, file); if (!f) return;
     Menu.buildFromTemplate([
       { label: dir ? 'Abrir a pasta' : 'Abrir', click: () => openFile(f) },
-      { label: 'Mostrar na pasta', click: () => reveal(f) },
+      { label: MAC ? 'Mostrar no Finder' : 'Mostrar na pasta', click: () => reveal(f) },
       { label: 'Abrir no reWork', click: () => { const u = m.webUrl(key, file); if (u) web(u); } },
       { type: 'separator' },
       { label: 'Copiar o caminho', click: () => require('electron').clipboard.writeText(f) }
@@ -168,7 +188,9 @@ const DO = {
   },
   markRead: () => m.markRead(),
   clearNotices: () => m.clearNotices(),
-  autostart: ({ on }) => { if (app.isPackaged && !TEST) app.setLoginItemSettings({ openAtLogin: !!on, name: 'br.rework.desktop', args: ['--oculto'] }); m.changed(); return auto(); },
+  autostart: ({ on }) => { if (app.isPackaged && !TEST) setAuto(on); m.changed(); return auto(); },
+  // Windows: reinicia já na versão nova. Mac (sem assinatura da Apple): abre o download.
+  update: () => updates.ready() ? updates.install(() => { quitting = true; m.close(); }) : web(updates.info()?.url || m.cfg.server + '/api/download/mac'),
   openLog: () => shell.showItemInFolder(logFile()),
   revealFile: ({ key, file }) => { const x = m.roots.get(key), f = x && path.join(x.r.dir, String(file)); if (f && !path.relative(x.r.dir, f).startsWith('..')) shell.showItemInFolder(f); },
   pause: ({ on }) => m.pause(!!on),

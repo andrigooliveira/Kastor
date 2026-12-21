@@ -11,6 +11,7 @@ const P = {
   bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
   gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>', x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>', more: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
+  download: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>', cloudOk: '<path d="m9 15 2 2 4-4"/><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'
 };
@@ -23,7 +24,7 @@ const folderOf = (f) => { const p = f.split(/[\\/]/); p.pop(); return p.join(' /
 const J = (o) => esc(JSON.stringify(o));
 
 let S = null, page = 'home', ui = {}, q = '', found = null;
-const iconCache = new Map(); // `${key}|${file}` → data URL do ícone do Windows
+const iconCache = new Map(); // `${key}|${file}` → data URL do ícone do sistema
 async function call(name, arg) { const r = await window.rw.do(name, arg); if (r.error) throw new Error(r.error); return r.ok; }
 const run = (name, arg) => call(name, arg).catch(e => { ui.error = e.message; draw(true); });
 
@@ -135,11 +136,11 @@ function settings() {
     <h2 class="h">Local da pasta reWork</h2>
     <div class="group"><div class="srow">${ic('folderOpen')}<span class="t"><span title="${esc(S.home)}">${esc(S.home)}</span>${S.roots.length ? '<small>Para trocar de lugar, primeiro desmarque todas as pastas.</small>' : ''}</span><button class="btn sm" data-do="openHome">Abrir</button><button class="btn sm" data-do="home" ${S.roots.length ? 'disabled' : ''}>Trocar</button></div></div>
     <h2 class="h">Sistema</h2>
-    <div class="group"><label class="srow"><span class="t"><span>Abrir ao ligar o computador</span><small>O reWork fica ao lado do relógio e sincroniza sem você abrir.</small></span><input type="checkbox" class="switch" data-auto ${S.auto ? 'checked' : ''} ${S.auto === null ? 'disabled' : ''}></label>
+    <div class="group"><label class="srow"><span class="t"><span>Abrir ao ligar o computador</span><small>O reWork fica ${S.os === 'mac' ? 'na barra de menus' : 'ao lado do relógio'} e sincroniza sem você abrir.</small></span><input type="checkbox" class="switch" data-auto ${S.auto ? 'checked' : ''} ${S.auto === null ? 'disabled' : ''}></label>
     <div class="srow"><span class="t"><span>Sincronização</span><small>${S.phase === 'paused' ? 'Pausada.' : 'Ligada.'} Pausar não apaga nada, só espera.</small></span><button class="btn sm" data-do="pause" data-arg="${J({ on: S.phase !== 'paused' })}">${S.phase === 'paused' ? 'Continuar' : 'Pausar'}</button></div></div>
     <h2 class="h">Conta</h2>
     <div class="group"><div class="srow"><span class="avatar">${esc(initials())}</span><span class="t"><span>${esc(S.user?.name || '')}</span><small>${esc(S.server)}</small></span><button class="btn sm" data-do="openWeb">Abrir o reWork</button><button class="btn sm" data-do="signOut">Desconectar</button></div></div>
-    <p class="ver">reWork para Windows ${esc(S.version)} · <button class="link" data-do="openLog">Registro do app</button></p>
+    <p class="ver">reWork para ${S.os === 'mac' ? 'Mac' : 'Windows'} ${esc(S.version)} · ${S.update ? `<button class="link" data-do="update">${S.update.ready ? `Reiniciar para atualizar (${esc(S.update.version)})` : `Baixar a versão ${esc(S.update.version)}`}</button> · ` : ''}<button class="link" data-do="openLog">Registro do app</button></p>
   </div></section>`;
 }
 const initials = () => (S.user?.name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
@@ -210,11 +211,16 @@ function doSearch() { clearTimeout(searchTimer); searchTimer = setTimeout(async 
 
 /* ── Moldura ── */
 const NAV = [['home', 'home', 'Início'], ['activity', 'sync', 'Atividade de sincronização'], ['notifications', 'bell', 'Notificações']];
+// Versão nova: no Windows já baixada (só reiniciar); no Mac, botão de baixar.
+function update() {
+  const u = S.update; if (!u || (S.os !== 'mac' && !u.ready)) return '';
+  return `<div class="upd"><p><b>Nova versão ${esc(u.version)}</b></p><p>${u.ready ? 'Já está baixada. Reinicie o app para usar.' : 'Baixe e instale por cima desta.'}</p><button class="btn sm main" data-do="update">${ic(u.ready ? 'sync' : 'download')}<span>${u.ready ? 'Reiniciar agora' : 'Baixar'}</span></button></div>`;
+}
 function shell(content) {
   const badge = need().length + S.unread, at = q ? '' : page;
   return `<aside class="side"><div class="drag brand">${LOGO}</div><div class="side-body">
     <button class="btn main big" data-do="openHome">${ic('folderOpen')}<span>Abrir a pasta reWork</span></button>
-    <nav>${NAV.map(([p, i, t]) => `<button class="nav ${at === p ? 'on' : ''}" data-go="${p}" ${at === p ? 'aria-current="page"' : ''}>${ic(i)}<span>${t}</span>${p === 'notifications' && badge ? `<b class="badge">${badge}</b>` : ''}</button>`).join('')}</nav></div></aside>
+    <nav>${NAV.map(([p, i, t]) => `<button class="nav ${at === p ? 'on' : ''}" data-go="${p}" ${at === p ? 'aria-current="page"' : ''}>${ic(i)}<span>${t}</span>${p === 'notifications' && badge ? `<b class="badge">${badge}</b>` : ''}</button>`).join('')}</nav>${update()}</div></aside>
   <div class="mainc"><header class="top drag">
     <div class="search">${ic('search')}<input type="text" id="q" placeholder="Pesquisar nos seus arquivos" aria-label="Pesquisar nos seus arquivos" value="${esc(q)}" spellcheck="false">${q ? `<button class="icon sm" data-do="clearSearch" aria-label="Limpar a busca">${ic('x')}</button>` : ''}</div>
     <button class="icon" data-do="pause" data-arg="${J({ on: S.phase !== 'paused' })}" title="${S.phase === 'paused' ? 'Continuar a sincronizar' : 'Pausar a sincronização'}" aria-label="${S.phase === 'paused' ? 'Continuar a sincronizar' : 'Pausar a sincronização'}">${ic(S.phase === 'paused' ? 'play' : 'pause')}</button>
@@ -227,6 +233,7 @@ function shell(content) {
 let last = '';
 function draw(force) {
   if (!S) return;
+  document.body.classList.toggle('mac', S.os === 'mac');
   if (S.phase === 'signedout') page = 'home';
   // Escolha e conexão: o estado que chega sozinho não redesenha por cima do que a pessoa faz.
   if (!force && ((S.phase === 'signedout' && last.includes('class="hello"')) || page === 'choose')) return;
@@ -277,7 +284,7 @@ document.addEventListener('keydown', (e) => {
   if (r && e.target === r && e.key === 'Enter') { e.preventDefault(); open(JSON.parse(r.dataset.open)); }
   if (r && e.target === r && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); (e.key === 'ArrowDown' ? r.nextElementSibling : r.previousElementSibling)?.focus(); }
   if (e.target.id === 'q' && e.key === 'Escape') { q = ''; found = null; draw(true); }
-  if ((e.ctrlKey && e.key.toLowerCase() === 'f') || (e.key === '/' && !/input/i.test(e.target.tagName))) { const i = document.getElementById('q'); if (i) { e.preventDefault(); i.focus(); i.select(); } }
+  if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') || (e.key === '/' && !/input/i.test(e.target.tagName))) { const i = document.getElementById('q'); if (i) { e.preventDefault(); i.focus(); i.select(); } }
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
