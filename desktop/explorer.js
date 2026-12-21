@@ -27,7 +27,8 @@ const MENU = [['AllFilesystemObjects', '%1']];
 const del = (k) => new Promise(ok => execFile('reg', ['delete', k, '/f'], { windowsHide: true }, () => ok()));
 async function addContextMenu(folder, exe) {
   for (const id of ['reWork.link', 'reWork.web']) await del(`HKCU\\Software\\Classes\\Directory\\Background\\shell\\${id}`);
-  const only = `System.ParsingPath:~<"${folder}"`;
+  // A barra no fim separa "reWork" de "reWork Beta".
+  const only = `System.ParsingPath:="${folder}" OR System.ParsingPath:~<"${folder}\\"`;
   for (const [where, arg] of MENU) for (const [id, label, flag] of [['reWork.link', 'Copiar link do reWork', '--link'], ['reWork.web', 'Abrir no reWork', '--web']]) {
     const k = `HKCU\\Software\\Classes\\${where}\\shell\\${id}`;
     await reg(k, '/v', 'MUIVerb', '/d', label);
