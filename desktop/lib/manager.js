@@ -14,7 +14,7 @@ const { Api, ApiError } = require('./api');
 const { SyncRoot, META } = require('./engine');
 const { serverName, okOnWindows, ignored, withSuffix, keyOf } = require('./names');
 
-const POLL_MS = 15000, FULL_MS = 10 * 60000, DEBOUNCE_MS = 1500, SLOTS = 3, ACTIVITY_MAX = 40;
+const POLL_MS = 15000, FULL_MS = 10 * 60000, DEBOUNCE_MS = 1500, SLOTS = 3, ACTIVITY_MAX = 200, NOTICES_MAX = 50;
 const fsp = fs.promises;
 const localName = (name) => { const n = serverName(name) || 'Sem nome'; return okOnWindows(n) ? n : n + ' -'; };
 
@@ -24,7 +24,7 @@ class Manager extends EventEmitter {
     Object.assign(this, { configFile, seal, open, trashFile: trash, agent, log, pollMs, fetchImpl, engine });
     this.cfg = { server: '', home, paused: false, roots: [] };
     this.roots = new Map(); // `${org} ${area}` → { r, sync, timer, watcher, queued }
-    this.token = null; this.user = null; this.orgs = []; this.online = true; this.activity = []; this.loose = []; this.slots = 0; this.line = [];
+    this.token = null; this.user = null; this.orgs = []; this.online = true; this.activity = []; this.notices = []; this.okAt = 0; this.loose = []; this.slots = 0; this.line = [];
     this.stopper = new AbortController();
   }
   key(r) { return `${r.org} ${r.area}`; }
@@ -38,6 +38,8 @@ class Manager extends EventEmitter {
       try { this.token = c.token ? this.open(c.token) : null; } catch { this.token = null; } // outro usuário do Windows: entra de novo
       this.user = c.user || null;
     }
+    const h = await fsp.readFile(this.historyFile(), 'utf8').then(JSON.parse).catch(() => null);
+    if (h && this.token) { this.activity = h.activity || []; this.notices = h.notices || []; this.okAt = h.okAt || 0; }
     for (const r of this.cfg.roots) this.mount(r);
     if (this.token) await this.refresh().catch(() => {});
     this.loop();
@@ -49,6 +51,39 @@ class Manager extends EventEmitter {
       await fsp.writeFile(this.configFile + '.new', JSON.stringify(out, null, 2)); await fsp.rename(this.configFile + '.new', this.configFile);
     });
     return this.writing;
+  }
+  /* Histórico (Atividade e Notificações) sobrevive a reabrir o app. */
+  historyFile() { return path.join(path.dirname(this.configFile), 'historico.json'); }
+  saveHistory() {
+    if (this.histTimer) return;
+    this.histTimer = setTimeout(() => {
+      this.histTimer = null; const f = this.historyFile();
+      fsp.writeFile(f + '.new', JSON.stringify({ activity: this.activity, notices: this.notices, okAt: this.okAt })).then(() => fsp.rename(f + '.new', f)).catch(e => this.log('histórico: ' + e.message));
+    }, 1000);
+  }
+  notify(title, body) {
+    this.notices.unshift({ title, body, at: Date.now(), read: false }); this.notices.length = Math.min(this.notices.length, NOTICES_MAX);
+    this.saveHistory(); this.emit('notify', title, body); this.changed();
+  }
+  clearNotices() { this.notices = []; this.saveHistory(); this.changed(); }
+  markRead() { if (!this.notices.some(n => !n.read)) return; for (const n of this.notices) n.read = true; this.saveHistory(); this.changed(); }
+  // Busca pelo nome no que já está sincronizado, em todas as pastas.
+  search(q, limit = 60) {
+    const flat = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const words = flat(q).split(/\s+/).filter(Boolean); if (!words.length) return [];
+    const out = [];
+    for (const [key, x] of this.roots) for (const e of x.sync.entries()) {
+      const n = flat(path.basename(e.file)); if (!words.every(w => n.includes(w))) continue;
+      out.push({ key, root: x.r.name, file: e.file, dir: e.dir, size: e.size, at: e.at, full: path.join(x.r.dir, e.file), score: n.startsWith(words[0]) ? 0 : 1 });
+    }
+    return out.sort((a, b) => a.score - b.score || a.dir - b.dir || b.at - a.at).slice(0, limit);
+  }
+  // Endereço do item no reWork (web), para "Abrir no reWork".
+  webUrl(key, file) {
+    const x = this.roots.get(key); if (!x) return null;
+    const rel = path.normalize(String(file || '')), e = rel && rel !== '.' ? x.sync.entries().find(i => i.file === rel) : null;
+    const s = this.cfg.server + '/' + encodeURIComponent(x.r.org);
+    return e ? s + '/files/item/' + encodeURIComponent(e.id) : s + '/files';
   }
   async refresh() {
     const me = await this.api().json('GET', '/api/files/sync/me');
@@ -101,11 +136,11 @@ class Manager extends EventEmitter {
   async signOut() {
     const api = this.api();
     for (const k of [...this.roots.keys()]) this.unmount(k);
-    this.cfg.roots = []; this.token = null; this.user = null; this.orgs = []; this.activity = [];
+    this.cfg.roots = []; this.token = null; this.user = null; this.orgs = []; this.activity = []; this.notices = []; this.okAt = 0; this.saveHistory();
     await this.saveCfg(); this.changed();
     await api.json('POST', '/api/logout', {}).catch(() => {});
   }
-  expired() { if (!this.token) return; this.token = null; this.saveCfg().catch(() => {}); this.emit('notify', 'Este computador foi desconectado', 'Entre de novo para voltar a sincronizar.'); this.changed(); }
+  expired() { if (!this.token) return; this.token = null; this.saveCfg().catch(() => {}); this.notify('Este computador foi desconectado', 'Entre de novo para voltar a sincronizar.'); this.changed(); }
 
   /* ── Escolha das pastas ── */
   async choices() {
@@ -186,9 +221,13 @@ class Manager extends EventEmitter {
       area: r.area, dir: r.dir, who: this.user?.name || '', trash: (f) => this.trash(f), onChange: () => this.changed(), log: this.log, ...this.engine,
       api: { json: (...a) => this.api(r.org).json(...a), download: (...a) => this.api(r.org).download(...a), upload: (...a) => this.api(r.org).upload(...a) }
     });
-    const note = (kind) => (file) => { this.activity.unshift({ kind, file, root: r.name, full: path.join(r.dir, file), at: Date.now() }); this.activity.length = Math.min(this.activity.length, ACTIVITY_MAX); };
+    const note = (kind) => (file) => {
+      const a = { kind, file, key: this.key(r), root: r.name, full: path.join(r.dir, file), at: Date.now(), size: null };
+      this.activity.unshift(a); this.activity.length = Math.min(this.activity.length, ACTIVITY_MAX); this.saveHistory();
+      fsp.stat(a.full).then(st => { a.size = st.size; this.saveHistory(); this.changed(); }, () => {});
+    };
     x.sync.onSent = note('up'); x.sync.onArrive = note('down');
-    x.sync.onConflict = (f) => { note('conflict')(f); this.emit('notify', 'Duas pessoas mexeram no mesmo arquivo', `Guardamos as duas versões. A sua ficou como "${path.basename(f)}".`); };
+    x.sync.onConflict = (f) => { note('conflict')(f); this.notify('Duas pessoas mexeram no mesmo arquivo', `Guardamos as duas versões. A sua ficou como "${path.basename(f)}".`); };
     this.roots.set(this.key(r), x); this.watch(x);
     return x;
   }
@@ -223,8 +262,9 @@ class Manager extends EventEmitter {
       if (x.gone || this.cfg.paused) return s;
       if (s === 'signedout') this.expired();
       if (s !== 'offline') this.online = true; else this.online = false;
-      if (s === 'hold' && !x.held) { x.held = true; this.emit('notify', 'Muitos arquivos foram excluídos', `${x.sync.hold.count} arquivos saíram de "${x.r.name}". Abra o reWork para confirmar.`); }
+      if (s === 'hold' && !x.held) { x.held = true; this.notify('Muitos arquivos foram excluídos', `${x.sync.hold.count} arquivos saíram de "${x.r.name}". Abra o reWork para confirmar.`); }
       if (s !== 'hold') x.held = false;
+      if (s === 'ok') { this.okAt = Date.now(); this.saveHistory(); }
       const wait = s === 'offline' || s === 'error' ? 30000 : x.more ? DEBOUNCE_MS : x.sync.waitMs;
       x.more = false;
       if (wait) this.soon(x, wait);
@@ -261,7 +301,9 @@ class Manager extends EventEmitter {
     if (this.roots.size) await look(this.cfg.home);
     this.loose = out.slice(0, 20);
   }
-  close() { this.closed = true; clearTimeout(this.pollTimer); this.wake?.(); this.stopper.abort(new Error('fechando')); for (const k of [...this.roots.keys()]) this.unmount(k); }
+  close() {
+    if (this.histTimer) { clearTimeout(this.histTimer); this.histTimer = null; try { fs.writeFileSync(this.historyFile(), JSON.stringify({ activity: this.activity, notices: this.notices, okAt: this.okAt })); } catch { /* sem histórico */ } }
+    this.closed = true; clearTimeout(this.pollTimer); this.wake?.(); this.stopper.abort(new Error('fechando')); for (const k of [...this.roots.keys()]) this.unmount(k); }
 
   /* ── O que a tela mostra ── */
   changed() { if (this.tick) return; this.tick = setTimeout(() => { this.tick = null; this.emit('state', this.state()); }, 200); }
@@ -270,7 +312,7 @@ class Manager extends EventEmitter {
     const any = (...s) => roots.some(r => s.includes(r.status)), issues = roots.reduce((n, r) => n + r.issues.length, 0);
     const phase = !this.token ? 'signedout' : this.cfg.paused ? 'paused' : !this.online ? 'offline' : !roots.length ? 'empty' : any('missing', 'hold', 'gone') ? 'attention'
       : roots.some(r => r.active.length || r.left?.files) || any('syncing') && roots.some(r => !r.files) ? 'syncing' : any('error') || issues || this.loose.length ? 'attention' : 'ok';
-    return { phase, server: this.cfg.server, home: this.cfg.home, user: this.user, orgs: this.orgs, roots, issues, loose: this.loose, activity: this.activity.slice(0, 12), left: roots.reduce((t, r) => ({ files: t.files + (r.left ? r.left.files + r.active.length : 0), bytes: t.bytes + (r.left?.bytes || 0) }), { files: 0, bytes: 0 }) };
+    return { phase, server: this.cfg.server, home: this.cfg.home, user: this.user, orgs: this.orgs, roots, issues, loose: this.loose, activity: this.activity, notices: this.notices, unread: this.notices.filter(n => !n.read).length, okAt: this.okAt, left: roots.reduce((t, r) => ({ files: t.files + (r.left ? r.left.files + r.active.length : 0), bytes: t.bytes + (r.left?.bytes || 0) }), { files: 0, bytes: 0 }) };
   }
 }
 module.exports = { Manager, localName };

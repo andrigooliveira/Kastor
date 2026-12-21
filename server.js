@@ -2369,6 +2369,11 @@ app.get('/api/public/client-avatar/:clientId', (req, res) => {
    É o identificador da build atual — se o cliente detectar que mudou desde
    o load da página, sabe que o server foi atualizado e oferece um reload. */
 const BUILD_SHA = String(process.env.BUILD_SHA || process.env.RENDER_GIT_COMMIT || 'dev').slice(0, 40);
+/* Instalador do app de sincronização para Windows. O workflow desktop.yml
+   publica cada versão como release do GitHub com este nome fixo; a variável
+   DESKTOP_WINDOWS_URL troca o endereço sem mexer no código. */
+const DESKTOP_WINDOWS_URL = process.env.DESKTOP_WINDOWS_URL || 'https://github.com/andrigooliveira/Kastor/releases/latest/download/reWork-Instalador.exe';
+app.get('/api/download/windows', (req, res) => { res.set('Cache-Control', 'no-store'); res.redirect(302, DESKTOP_WINDOWS_URL); });
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, uptime: Math.round(process.uptime()), ts: nowISO(), build: BUILD_SHA });
 });

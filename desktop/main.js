@@ -38,7 +38,7 @@ async function start() {
   tray = new Tray(asset('tray-off.png'));
   tray.on('click', show); tray.on('right-click', () => tray.popUpContextMenu(menu()));
   m.on('state', (s) => { paint(s); win?.webContents.send('state', view(s)); });
-  m.on('notify', (title, body) => { const n = new Notification({ title, body, icon: asset('app.png') }); n.on('click', show); n.show(); });
+  m.on('notify', (title, body) => { const n = new Notification({ title, body, icon: asset('app.png') }); n.on('click', () => { show(); go('notifications'); }); n.show(); });
   powerMonitor.on('resume', () => m.wake?.());
   if (app.isPackaged && !TEST && firstTime) app.setLoginItemSettings({ openAtLogin: true, name: 'br.rework.desktop', args: ['--oculto'] });
   await m.start();
@@ -67,7 +67,7 @@ function menu() {
     { label: TEXT[s.phase], enabled: false }, { type: 'separator' },
     { label: 'Abrir a pasta reWork', enabled: on, click: () => openHome() },
     { label: 'Abrir o reWork no navegador', enabled: on, click: () => openWeb() },
-    { label: 'Mostrar a janela', click: show }, { type: 'separator' },
+    { label: 'Mostrar a janela', click: show }, { label: 'Preferências', enabled: on, click: () => { show(); go('settings'); } }, { type: 'separator' },
     { label: s.phase === 'paused' ? 'Continuar a sincronizar' : 'Pausar', enabled: on, click: () => m.pause(s.phase !== 'paused') },
     { label: 'Abrir ao ligar o computador', type: 'checkbox', checked: auto(), enabled: app.isPackaged && !TEST, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked, name: 'br.rework.desktop', args: ['--oculto'] }) },
     { type: 'separator' }, { label: 'Sair', click: quit }
@@ -79,22 +79,45 @@ async function openHome() { await fs.promises.mkdir(m.cfg.home, { recursive: tru
 const web = (u) => { const x = new URL(u); if (x.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(x.hostname)) return TEST ? log('abriria ' + x.href) : shell.openExternal(x.href); };
 const openWeb = () => web(m.cfg.server + '/files');
 
+// Página pedida antes de a janela carregar (Preferências pela bandeja).
+let wantPage = null;
+function go(p) { if (win && !win.webContents.isLoading()) win.webContents.send('go', p); else wantPage = p; }
+// Mesma cor da lateral do reWork (--sidebar), para os botões da janela se misturarem.
+const chrome = () => nativeTheme.shouldUseDarkColors ? { color: '#17171c', symbolColor: '#b8b8b8', height: 40 } : { color: '#fafafb', symbolColor: '#4a4a55', height: 40 };
+nativeTheme.on('updated', () => { if (win) { win.setTitleBarOverlay(chrome()); win.setBackgroundColor(chrome().color); } });
 function show() {
   if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return; }
-  const W = 420, H = 640, a = screen.getPrimaryDisplay().workArea;
+  const a = screen.getPrimaryDisplay().workArea, W = Math.min(960, a.width - 40), H = Math.min(680, a.height - 40);
   win = new BrowserWindow({
-    width: W, height: H, x: a.x + a.width - W - 16, y: a.y + a.height - H - 16, minWidth: 360, minHeight: 480, maximizable: false, fullscreenable: false,
-    title: 'reWork', icon: asset('app.ico'), show: false, backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0c10' : '#f5f5f8',
+    width: W, height: H, x: a.x + Math.round((a.width - W) / 2), y: a.y + Math.round((a.height - H) / 2), minWidth: 760, minHeight: 520, maximizable: false, fullscreenable: false,
+    titleBarStyle: 'hidden', titleBarOverlay: chrome(),
+    title: 'reWork', icon: asset('app.ico'), show: false, backgroundColor: chrome().color,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false }
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.once('ready-to-show', () => win.show());
+  win.webContents.on('did-finish-load', () => { if (wantPage) { win.webContents.send('go', wantPage); wantPage = null; } });
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
 }
 
-const view = (s) => ({ ...s, version: app.getVersion(), activity: s.activity.map(({ full, ...a }, i) => ({ ...a, i })) });
+const view = (s) => ({ ...s, version: app.getVersion(), auto: app.isPackaged && !TEST ? auto() : null, activity: s.activity.slice(0, 200).map(({ full, ...a }, i) => ({ ...a, i })) });
+// Caminho de um item dentro de uma das pastas sincronizadas; fora delas, nada.
+function fileOf(key, file) {
+  const x = m.roots.get(key); if (!x) return null;
+  const f = path.resolve(x.r.dir, String(file || '')), r = path.relative(x.r.dir, f);
+  return r.startsWith('..') || path.isAbsolute(r) ? null : f;
+}
+const openFile = (f) => { if (!f) return; if (fs.existsSync(f)) shell.openPath(f); else shell.openPath(path.dirname(f)); };
+const reveal = (f) => { if (!f) return; if (fs.existsSync(f)) shell.showItemInFolder(f); else shell.openPath(path.dirname(f)); };
+// Ícone do tipo de arquivo que o próprio Windows usa (Illustrator, Photoshop...).
+const icons = new Map();
+async function iconOf(f) {
+  const ext = path.extname(f).toLowerCase() || '(sem)';
+  if (!icons.has(ext)) icons.set(ext, app.getFileIcon(fs.existsSync(f) ? f : path.join(m.cfg.home, 'x' + ext), { size: 'normal' }).then(i => i.isEmpty() ? null : i.toDataURL()).catch(() => null));
+  return icons.get(ext);
+}
 const inside = (f) => { const r = path.relative(m.cfg.home, f); return !r.startsWith('..') && !path.isAbsolute(r); };
 const DO = {
   state: () => view(m.state()),
@@ -122,7 +145,31 @@ const DO = {
   },
   openHome, openWeb,
   openRoot: ({ key }) => { const x = m.roots.get(key); if (x) shell.openPath(x.r.dir); },
-  reveal: ({ i }) => { const a = m.activity[i]; if (a && inside(a.full)) fs.existsSync(a.full) ? shell.showItemInFolder(a.full) : shell.openPath(path.dirname(a.full)); },
+  reveal: ({ i }) => { const a = m.activity[i]; if (a && inside(a.full)) reveal(a.full); },
+  openFile: ({ key, file }) => openFile(fileOf(key, file)),
+  revealItem: ({ key, file }) => reveal(fileOf(key, file)),
+  webItem: ({ key, file }) => { const u = m.webUrl(key, file); if (u) web(u); },
+  search: ({ q }) => m.search(String(q || '').slice(0, 200)).map(({ full, ...r }) => r),
+  async icons({ list }) {
+    const out = {};
+    for (const it of (Array.isArray(list) ? list : []).slice(0, 100)) { const f = fileOf(it.key, it.file); if (f) out[it.key + '|' + it.file] = await iconOf(f); }
+    return out;
+  },
+  // Menu dos três pontinhos (e do botão direito) de um arquivo.
+  menu({ key, file, dir }) {
+    const f = fileOf(key, file); if (!f) return;
+    Menu.buildFromTemplate([
+      { label: dir ? 'Abrir a pasta' : 'Abrir', click: () => openFile(f) },
+      { label: 'Mostrar na pasta', click: () => reveal(f) },
+      { label: 'Abrir no reWork', click: () => { const u = m.webUrl(key, file); if (u) web(u); } },
+      { type: 'separator' },
+      { label: 'Copiar o caminho', click: () => require('electron').clipboard.writeText(f) }
+    ]).popup({ window: win });
+  },
+  markRead: () => m.markRead(),
+  clearNotices: () => m.clearNotices(),
+  autostart: ({ on }) => { if (app.isPackaged && !TEST) app.setLoginItemSettings({ openAtLogin: !!on, name: 'br.rework.desktop', args: ['--oculto'] }); m.changed(); return auto(); },
+  openLog: () => shell.showItemInFolder(logFile()),
   revealFile: ({ key, file }) => { const x = m.roots.get(key), f = x && path.join(x.r.dir, String(file)); if (f && !path.relative(x.r.dir, f).startsWith('..')) shell.showItemInFolder(f); },
   pause: ({ on }) => m.pause(!!on),
   hold: ({ key, del }) => m.answerHold(key, !!del),

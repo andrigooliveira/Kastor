@@ -571,5 +571,19 @@ class SyncRoot {
       active: [...this.active].filter(([, a]) => !a.hidden).map(([file, a]) => ({ file, ...a }))
     };
   }
+  // O que já está igual nos dois lados, com o caminho no computador: busca e link para a web.
+  entries() {
+    const paths = new Map(), out = [];
+    const pathOf = (id) => {
+      if (paths.has(id)) return paths.get(id);
+      const b = this.base.get(id); if (!b) return null;
+      paths.set(id, null); // ciclo: sem caminho
+      const up = this.base.has(b.p) ? pathOf(b.p) : '';
+      const p = up === null ? null : up ? up + path.sep + b.n : b.n;
+      paths.set(id, p); return p;
+    };
+    for (const [id, b] of this.base) { const file = pathOf(id); if (file) out.push({ id, file, dir: b.k === 'd', size: b.s || 0, at: b.m || 0 }); }
+    return out;
+  }
 }
 module.exports = { SyncRoot, META };

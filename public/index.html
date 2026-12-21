@@ -2794,6 +2794,9 @@ html:has(#app-loading-screen:not(.is-hidden)) body{overflow:hidden!important}
             <h2 class="capacity-title" id="fl-title">Arquivos</h2>
             <div class="capacity-subtitle" id="fl-sub"></div>
           </div>
+          <div class="us-header-actions" id="fl-app" hidden>
+            <a class="btn btn-ghost btn-sm fl-app-btn" href="/api/download/windows" title="Seus arquivos do reWork numa pasta do computador, sincronizados nos dois sentidos"><svg class="ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 3h8.5v8.5H3zM12.5 3H21v8.5h-8.5zM3 12.5h8.5V21H3zM12.5 12.5H21V21h-8.5z"/></svg> Baixar app para Windows</a>
+          </div>
           <div class="us-header-actions fl-actions" id="fl-actions" hidden>
             <button class="btn btn-ghost btn-sm" id="fl-share-btn" onclick="flShare(_fl.folder)" hidden><i data-lucide="user-plus" class="ic-sm"></i> Compartilhar</button>
             <button class="btn btn-ghost btn-sm" id="fl-paste-btn" onclick="_flPaste()" hidden><i data-lucide="clipboard-paste" class="ic-sm"></i> <span></span></button>
@@ -5481,7 +5484,7 @@ html:has(#app-loading-screen:not(.is-hidden)) body{overflow:hidden!important}
 
 <!-- boot.js decide se carrega o app.js pesado (só após /me OK ou login).
      Deslogados nunca pagam o custo de parse do app.js. -->
-<script src="/js/boot.js?v=20261220files36" defer></script>
+<script src="/js/boot.js?v=20261220files38" defer></script>
   <!-- ── MODAL DE WEBHOOK ── -->
   <div class="modal-overlay" id="webhook-modal">
     <div class="modal modal-md">

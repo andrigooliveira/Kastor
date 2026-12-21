@@ -22286,6 +22286,8 @@ a.user-mini-card-name:hover { text-decoration: underline; text-underline-offset:
    painel de envios no canto (segue entre páginas). */
 #page-files [hidden] { display: none !important; }
 .fl-list { display: flex; flex-direction: column; gap: var(--space-6); }
+/* Baixar app para Windows: é link, mas com cara de botão. */
+.fl-app-btn, .fl-app-btn:hover { text-decoration: none; }
 .fl-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin-left: -6px; font-size: var(--fs-base); color: var(--text-muted); }
 .fl-crumbs a { padding: 4px 6px; border-radius: var(--radius-sm); color: var(--text-dim); text-decoration: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fl-crumbs a:hover { background: var(--surface-2); color: var(--text); }

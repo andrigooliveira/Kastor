@@ -1,7 +1,7 @@
 {
   "name": "rework-desktop",
   "productName": "reWork",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "reWork para Windows: sincroniza o reWork Arquivos com uma pasta do computador",
   "author": "reWork",
   "private": true,

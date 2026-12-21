@@ -7949,6 +7949,7 @@ function _flPaint() {
     : me.isFreelancer ? 'As pastas que compartilharam com você.'
     : t && t.files ? `${_flCount(t.files)} · ${_orgBytes(t.bytes)}` : 'As pastas de cada cliente e da equipe, num lugar só.';
   $('fl-actions').hidden = !own || !d || !!d.error || !edit;
+  $('fl-app').hidden = inside;
   $('fl-share-btn').hidden = !team || !path.length || searching;
   $('fl-share-btn').classList.toggle('is-on', !!d?.shared);
   $('fl-trash-btn').hidden = !own || _fl.area[0] === 's';

@@ -1,0 +1,70 @@
+# ────────────────────────────────────────────────────────────────
+# reWork para Windows — gera o instalador e publica como release.
+#
+# Dispara quando a versão em desktop/package.json muda na main (ou à mão).
+# Cada versão vira a release "desktop-v<versão>" com dois arquivos:
+#   reWork-Instalador.exe          nome fixo: o botão "Baixar app para
+#                                  Windows" em /files aponta para a release
+#                                  mais recente com este nome
+#   reWork-Instalador-<versão>.exe o mesmo, com a versão no nome
+# Se a release da versão já existe, não faz nada (suba a versão para publicar).
+# ────────────────────────────────────────────────────────────────
+name: Desktop Windows
+
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/package.json']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-windows
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versão
+        id: v
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "desktop-v$V" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.exists != '1'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Gerar o instalador
+        if: steps.v.outputs.exists != '1'
+        run: |
+          npm ci
+          npx electron-builder --win --publish never
+          cp "dist/reWork-Instalador-${{ steps.v.outputs.version }}.exe" dist/reWork-Instalador.exe
+
+      - name: Publicar a release
+        if: steps.v.outputs.exists != '1'
+        run: |
+          V=${{ steps.v.outputs.version }}
+          gh release create "desktop-v$V" \
+            "dist/reWork-Instalador.exe" "dist/reWork-Instalador-$V.exe" \
+            --title "reWork para Windows $V" \
+            --notes "Instalador do app de sincronização do reWork Arquivos para Windows. Sem assinatura digital por enquanto: o Windows pede confirmação na primeira vez." \
+            --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
