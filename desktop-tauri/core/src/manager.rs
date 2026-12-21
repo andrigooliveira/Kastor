@@ -8,7 +8,7 @@
 use crate::api::{Api, Error, Res, Stop};
 use crate::cloud::{self, Ident, Source};
 use crate::disk::{self, now_ms, why, Why};
-use crate::engine::{encode, Hooks, Opts, Status, SyncRoot, META};
+use crate::engine::{encode, Erased, Hooks, Opts, Status, SyncRoot, META};
 use crate::names::{ignored, key_of, ok_on_windows, server_name, with_suffix};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -294,6 +294,61 @@ fn mark_pins(p: &Path, to: cloud::Pin) -> usize {
 /// Desinstalação: tira os atalhos do que está só online (sem o app não abririam) e
 /// deixa o que já foi baixado como arquivo comum. Nada muda no reWork.
 pub fn detach(config: &Path) -> Res<()> {
+    let mut last = Ok(());
+    for x in parked(config)?.1 {
+        if let Err(e) = x.release() {
+            last = Err(e);
+        }
+    }
+    last
+}
+/// Desinstalação com "apagar os arquivos deste computador": ver `SyncRoot::erase`.
+/// O app tem que estar fechado. Com `dry`, só conta.
+pub fn erase(config: &Path, dry: bool, step: &dyn Fn(u64)) -> Res<Erased> {
+    let (c, roots) = parked(config)?;
+    let (mut all, mut bad) = (Erased::default(), Ok(()));
+    for x in &roots {
+        let before = all.files;
+        match x.erase(dry, &|n| step(before + n)) {
+            Ok(e) => {
+                all.files += e.files;
+                all.bytes += e.bytes;
+                all.kept.extend(e.kept);
+            }
+            Err(e) => bad = Err(e),
+        }
+    }
+    bad?;
+    // O que a pessoa pôs na pasta reWork, fora das pastas que sincronizam: nunca subiu.
+    for f in fs::read_dir(&c.home).into_iter().flatten().flatten() {
+        if !ignored(&f.file_name().to_string_lossy()) && !c.roots.iter().any(|r| r.dir.starts_with(f.path())) {
+            all.kept.push(f.path());
+        }
+    }
+    if !dry {
+        detach(config)?;
+        for r in c.roots.iter().filter(|_| !c.home.as_os_str().is_empty()) {
+            // A pasta do cliente que só guardava uma compartilhada, e a do reWork: só vazias.
+            for d in r.dir.ancestors().skip(1).take_while(|d| d.starts_with(&c.home)) {
+                let _ = fs::remove_dir(d);
+            }
+        }
+        for f in [config.to_path_buf(), config.with_file_name("historico.json")] {
+            match fs::remove_file(f) {
+                Err(e) if why(&e) != Why::Missing => return Err(e.into()),
+                _ => {}
+            }
+        }
+    }
+    Ok(all)
+}
+/// Onde ficam os arquivos, segundo a configuração.
+pub fn home_of(config: &Path) -> Option<PathBuf> {
+    let c: Config = serde_json::from_slice(&fs::read(config).ok()?).ok()?;
+    (!c.home.as_os_str().is_empty()).then_some(c.home)
+}
+/// As pastas da configuração, com o app fechado. Sem servidor: daqui nada sobe.
+fn parked(config: &Path) -> Res<(Config, Vec<SyncRoot>)> {
     struct Quiet;
     impl Hooks for Quiet {
         fn trash(&self, _: &Path) -> io::Result<()> {
@@ -306,19 +361,16 @@ pub fn detach(config: &Path) -> Res<()> {
         fn log(&self, _: &str) {}
     }
     let b = match fs::read(config) {
-        Err(e) if why(&e) == Why::Missing => return Ok(()),
+        Err(e) if why(&e) == Why::Missing => return Ok(Default::default()),
         b => b?,
     };
     let c: Config = serde_json::from_slice(&b).map_err(io::Error::from)?;
-    let mut last = Ok(());
-    for r in c.roots {
+    let roots = c.roots.iter().map(|r| {
         let mut o = Opts::new(&r.area, &r.dir, "");
         o.cloud = true;
-        if let Err(e) = SyncRoot::new(Api::new(&c.server, None, None, ""), o, Arc::new(Quiet)).release() {
-            last = Err(e);
-        }
-    }
-    last
+        SyncRoot::new(Api::new("", None, None, ""), o, Arc::new(Quiet))
+    }).collect();
+    Ok((c, roots))
 }
 
 impl Manager {

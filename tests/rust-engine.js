@@ -73,6 +73,7 @@ class RustManager {
   search(q) { return this.send({ do: 'search', q }); }
   url(full) { return this.send({ do: 'url', full }); }
   close() { return this.send({ do: 'close' }); }
+  erase(dry) { return this.send({ do: 'erase', config: this.configFile, dry }); }
   unlink() { return send({ do: 'off', dir: this.home, end: true }); }
   state() { return this.last; }
   get online() { return this.last.phase !== 'offline'; }

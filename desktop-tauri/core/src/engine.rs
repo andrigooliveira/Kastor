@@ -342,6 +342,41 @@ impl SyncRoot {
         loosen(&dir);
         Ok(())
     }
+    /// "Apagar os arquivos deste computador", ao desinstalar. NADA muda no reWork:
+    /// - não fala com o servidor;
+    /// - a primeira coisa a sair é a marca da pasta (pasta.json) e a base. Sem elas,
+    ///   nenhuma versão do app consegue ler a falta de um arquivo como exclusão,
+    ///   nem que isto pare no meio ou o app seja aberto de novo;
+    /// - só sai o que está igual ao que já foi enviado, ou que está só online.
+    ///   O que ainda não subiu fica, e é devolvido em `kept`.
+    /// Com `dry`, só conta.
+    pub fn erase(&self, dry: bool, step: &dyn Fn(u64)) -> Res<Erased> {
+        let mut e = lock(&self.eng);
+        let mut out = Erased::default();
+        if !e.present() {
+            return Ok(out); // sumiu, ou não é a pasta que conhecemos: não mexe
+        }
+        e.load()?;
+        let safe: HashMap<String, Base> = e.entries().into_iter().filter(|x| !x.dir).filter_map(|x| Some((key_of(&x.file), e.base.get(&x.id)?.clone()))).collect();
+        let (dir, meta) = (e.o.dir.clone(), e.meta.clone());
+        if !dry {
+            fs::remove_file(meta.join("pasta.json"))?;
+            e.base.clear();
+            e.uploads.clear();
+            if let Err(x) = fs::remove_file(meta.join("state.json")) {
+                if why(&x) != Why::Missing {
+                    return Err(x.into());
+                }
+            }
+        }
+        wipe(&dir, &dir, &safe, dry, step, &mut out);
+        if !dry {
+            loosen(&dir);
+            let _ = fs::remove_dir_all(&meta);
+            let _ = fs::remove_dir(&dir); // só se ficou vazia
+        }
+        Ok(out)
+    }
     #[doc(hidden)]
     pub fn fail_read(&self, on: bool) {
         self.ctl.fail_read.store(on, SeqCst);
@@ -1781,6 +1816,46 @@ fn loosen(dir: &Path) {
         }
         if s.cloud && !s.away {
             let _ = cloud::plain(&p);
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Erased {
+    pub files: u64,
+    /// Espaço que volta (o que está só online não ocupa).
+    pub bytes: u64,
+    pub kept: Vec<PathBuf>,
+}
+fn wipe(root: &Path, dir: &Path, safe: &HashMap<String, Base>, dry: bool, step: &dyn Fn(u64), out: &mut Erased) {
+    for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (p, name) = (f.path(), f.file_name().to_string_lossy().into_owned());
+        if name == META && dir == root {
+            continue;
+        }
+        // Atalho para outra pasta: o que está do outro lado não é nosso.
+        let st = match stat(&p) {
+            Ok(s) if !f.file_type().is_ok_and(|t| t.is_symlink()) => s,
+            _ => {
+                out.kept.push(p);
+                continue;
+            }
+        };
+        if st.dir {
+            wipe(root, &p, safe, dry, step, out);
+            if !dry {
+                let _ = fs::remove_dir(&p); // só se ficou vazia
+            }
+            continue;
+        }
+        let rel = key_of(&p.strip_prefix(root).unwrap_or(&p).to_string_lossy());
+        let system = matches!(name.to_lowercase().as_str(), "desktop.ini" | "thumbs.db" | ".ds_store");
+        let sent = st.away || safe.get(&rel).is_some_and(|b| b.h.is_some() && b.is(&st));
+        if !(system || sent) || (!dry && fs::remove_file(&p).is_err()) {
+            out.kept.push(p);
+        } else if !system {
+            out.files += 1;
+            out.bytes += if st.away { 0 } else { st.s };
+            step(out.files);
         }
     }
 }

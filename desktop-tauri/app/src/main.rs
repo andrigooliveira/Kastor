@@ -2,6 +2,8 @@
 //! A interface é a de desktop/ui; o que ela pede chega em `act`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(windows)]
+mod tela;
+#[cfg(windows)]
 mod win;
 
 use rework_core::manager::{Host, Manager, Setup};
@@ -589,6 +591,11 @@ fn hide(window: WebviewWindow) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let context = || tauri::generate_context!();
+    #[cfg(windows)]
+    if let Some(code) = tela::run(&args, context) {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if args.iter().any(|a| a == "--desregistrar") {
         // Desinstalação (e testes): a pasta deixa de ser nuvem para o Windows.
@@ -606,7 +613,7 @@ fn main() {
         }
         return;
     }
-    let mut ctx = tauri::generate_context!();
+    let mut ctx = context();
     let test = test_dir();
     if test.is_some() {
         // Outro nome: o de teste e o de verdade podem ficar abertos juntos.

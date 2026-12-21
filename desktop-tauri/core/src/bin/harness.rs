@@ -121,6 +121,11 @@ fn main() {
             say(&id, json!(c["end"] == true && cloud::unregister(Path::new(&dir)).is_ok()));
             continue;
         }
+        if c["do"] == "erase" {
+            let r = rework_core::manager::erase(Path::new(&s("config")), c["dry"] == true, &|_| {});
+            say(&id, r.map_or_else(|e| json!({ "falhou": e.to_string() }), |e| json!(e)));
+            continue;
+        }
         if c["do"] == "name" {
             let n = s("name");
             say(&id, json!([names::server_name(&n), names::ok_on_server(&n), names::ok_on_windows(&n), names::ignored(&n), names::with_suffix(&n, " (2)")]));

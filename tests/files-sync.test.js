@@ -302,6 +302,33 @@ test('Gerenciador: escolhe, sincroniza sozinho nos dois sentidos, pausa, guarda 
   } finally { await m.close(); }
 });
 
+test('Desinstalar apagando os arquivos daqui: nada muda no reWork, aconteça o que acontecer', { skip: !rust && 'só com SYNC_ENGINE' }, async () => {
+  const A = 'c:apagar', b = await pc('bia', A), casa = path.join(root, 'apagar'), home = path.join(casa, 'reWork'), dir = path.join(home, 'Cliente'), config = path.join(casa, 'config.json'), pick = [{ org: 'org_a', area: A, name: 'Cliente' }], p = (f) => path.join(dir, f);
+  const fake = (u) => u === '/api/files/sync/me' ? { body: { user: { id: 'ana', name: 'Ana' }, orgs: [{ id: 'org_a', name: 'WSI' }] } } : u === '/api/files/sync/roots' ? { body: { roots: [{ area: A, name: 'Cliente', type: 'client', role: 'team' }] } } : null;
+  const make = () => new rust.RustManager({ configFile: config, home, target: base, who: 'ana', fake });
+  const until = async (fn, what) => { for (let i = 0; i < 120; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 80)); } assert.fail('não aconteceu: ' + what); };
+  const wait = () => new Promise(r => setTimeout(r, 900)), tree = async () => JSON.stringify(await api().json('GET', '/api/files/sync/tree?area=' + A));
+  for (let i = 0; i < 14; i++) b.write(`Peças/${i}.psd`, 'peca ' + i); b.write('Vazia/x/y.txt', 'y'); await settle(b);
+  let m = make(); m.cfg.server = base; await m.start(); await m.signedIn('chave'); await m.choose(pick);
+  const ok = (what) => until(() => m.state().roots[0]?.status === 'ok' && fs.existsSync(p('Peças/13.psd')) && fs.existsSync(p('Vazia/x/y.txt')), what); await ok('baixar');
+  fs.writeFileSync(p('daqui.txt'), 'daqui'); await until(async () => (await remote(A))['daqui.txt'] === 'daqui', 'subir');  await ok('assentar'); await wait(); await m.close();
+  // Com o app fechado: um novo, um editado, e um atalho para uma pasta de fora.
+  const fora = path.join(casa, 'fora'); fs.mkdirSync(fora); fs.writeFileSync(path.join(fora, 'meu.txt'), 'meu'); fs.symlinkSync(fora, p('atalho'), 'junction');
+  fs.writeFileSync(p('novo.txt'), 'nunca subiu'); fs.writeFileSync(p('daqui.txt'), 'editado e não subiu'); fs.writeFileSync(p('desktop.ini'), 'x'); fs.writeFileSync(path.join(home, 'solto.txt'), 'fora das pastas');
+  const era = await tree(), velha = fs.readFileSync(config), names = (r) => r.kept.map(f => path.basename(f)).sort();
+  const conta = await m.erase(true); assert.equal(conta.files, 15); assert.deepEqual(names(conta), ['atalho', 'daqui.txt', 'novo.txt', 'solto.txt']); assert.ok(fs.existsSync(p('Peças/13.psd')) && fs.existsSync(config), 'contar não apaga');
+  const r = await m.erase(); assert.deepEqual([r.files, names(r)], [15, names(conta)]); assert.equal(await tree(), era);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['atalho', 'daqui.txt', 'novo.txt'], 'só fica o que ainda não subiu'); assert.equal(fs.readFileSync(p('novo.txt'), 'utf8'), 'nunca subiu'); assert.equal(fs.readFileSync(path.join(fora, 'meu.txt'), 'utf8'), 'meu'); assert.ok(!fs.existsSync(config));
+  // Pior caso: a configuração antiga volta e o app abre. A pasta está "sumida", não "esvaziada".
+  fs.writeFileSync(config, velha); m = make(); await m.start(); await until(() => m.state().roots[0]?.status === 'missing', 'pasta sumida'); await wait(); assert.equal(await tree(), era); await m.close(); if (nuvem) await m.unlink();
+  // Instalar de novo e escolher a mesma pasta: tudo volta, e o que tinha ficado sobe.
+  fs.rmSync(config); fs.unlinkSync(p('atalho')); m = make(); m.cfg.server = base; await m.start(); await m.signedIn('chave'); await m.choose(pick);
+  const d2 = path.join(home, fs.readdirSync(home).filter(x => x !== 'solto.txt').sort().pop()); await until(() => m.state().roots[0]?.status === 'ok' && fs.existsSync(path.join(d2, 'Peças/13.psd')), 'voltar'); await wait();
+  const agora = await remote(A); for (let i = 0; i < 14; i++) assert.equal(agora[`Peças/${i}.psd`], 'peca ' + i); assert.equal(agora['daqui.txt'], 'daqui', 'a versão do reWork não é trocada');
+  // Apagar com o app aberto (o desinstalador fecha antes; aqui, se falhasse): também não chega lá.
+  const antes = await remote(A); await m.erase(); await wait(); await wait(); assert.deepEqual(await remote(A), antes); await m.close();
+});
+
 test('Troca de app: o motor em Rust continua a pasta do Electron, e o contrário', { skip: !rust && 'só com SYNC_ENGINE' }, async () => {
   const A = 'c:troca-app', a = await pc('ana', A), novo = a.s;
   const velho = new SyncRoot({ area: A, dir: a.dir, who: 'ana', settleMs: 0, api: api(), trash: async (f) => fs.renameSync(f, path.join(a.bin, path.basename(f))) });

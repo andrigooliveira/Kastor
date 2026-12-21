@@ -4,6 +4,7 @@ Var bonito
 Var escala
 Var fundo
 !define MUI_CUSTOMFUNCTION_GUIINIT JanelaInicio
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.JanelaInicio
 
 ; Medida de 96 dpi para a escala da tela.
 !macro Px saida valor
@@ -13,13 +14,37 @@ Var fundo
 
 ; Este gancho fica fora de seções e depois das variáveis do modelo.
 !macro NSIS_HOOK_PREFINISHPAGE
+  ; As telas são do próprio reWork (src/tela.rs), abertas de uma cópia temporária. Ela
+  ; instala chamando este instalador com /S. Só sem o WebView2 ela não abre (código
+  ; 3): aí segue a janela simples, daqui, que também instala o WebView2.
   Function JanelaInicio
     ${If} $PassiveMode <> 1
+      InitPluginsDir
+      File "/oname=$PLUGINSDIR\reWork-tela.exe" "${MAINBINARYSRCPATH}"
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\reWork-tela.exe" --instalador "$EXEPATH"' $0
+      ${IfNot} ${Errors}
+      ${AndIf} $0 = 0
+        Quit
+      ${EndIf}
       StrCpy $bonito 1
       StrCpy $PassiveMode 1
     ${EndIf}
     ; Fora da tela até ficar pronta: nada pisca.
     System::Call `user32::SetWindowPos(p$HWNDPARENT,p0,i-32000,i-32000,i0,i0,i0x15)`
+  FunctionEnd
+  Function un.JanelaInicio
+    ${If} $PassiveMode <> 1
+    ${AndIf} $UpdateMode <> 1
+      InitPluginsDir
+      CopyFiles /SILENT "$INSTDIR\${MAINBINARYNAME}.exe" "$PLUGINSDIR\reWork-tela.exe"
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\reWork-tela.exe" --desinstalador "$INSTDIR"' $0
+      ${IfNot} ${Errors}
+      ${AndIf} $0 = 0
+        Quit
+      ${EndIf}
+    ${EndIf}
   FunctionEnd
   Function .onInstFailed
     ${IfNot} ${Silent}
@@ -27,6 +52,16 @@ Var fundo
       Quit
     ${EndIf}
   FunctionEnd
+!macroend
+
+; Para a barra de progresso da janela saber onde está.
+!macro Passo nome
+  ReadEnvStr $R9 REWORK_TELA
+  ${If} $R9 != ""
+    FileOpen $R8 $R9 w
+    FileWrite $R8 "${nome}"
+    FileClose $R8
+  ${EndIf}
 !macroend
 
 !macro JanelaDesenha
@@ -115,6 +150,7 @@ Var antigoInicio
   StrCpy $antigoTinha 0
   ${If} ${FileExists} "${ANTIGO}\Uninstall reWork.exe"
     StrCpy $antigoTinha 1
+    !insertmacro Passo antigo
     ReadRegStr $antigoInicio HKCU "${RUNKEY}" "${BUNDLEID}"
     nsExec::Exec 'taskkill /F /IM "${MAINBINARYNAME}.exe"'
     Pop $0
@@ -123,9 +159,16 @@ Var antigoInicio
     SetOutPath $INSTDIR
     RMDir /r "${ANTIGO}"
   ${EndIf}
+  !insertmacro Passo copiar
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro Passo fim
+  ; Mudou de lugar: o início com o Windows aponta para o novo.
+  ReadRegStr $0 HKCU "${RUNKEY}" "${BUNDLEID}"
+  ${If} $0 != ""
+    WriteRegStr HKCU "${RUNKEY}" "${BUNDLEID}" '"$INSTDIR\${MAINBINARYNAME}.exe" --oculto'
+  ${EndIf}
   ${If} $bonito = 1
     Sleep 700
     ReadEnvStr $0 REWORK_TESTE
@@ -144,7 +187,10 @@ Var antigoInicio
       WriteRegStr HKCU "${RUNKEY}" "${BUNDLEID}" '"$INSTDIR\${MAINBINARYNAME}.exe" --oculto'
     ${EndIf}
     ; Veio pela atualização automática do app antigo, que não sabe abrir este.
+    ; Na janela do instalador, quem abre é a pessoa.
+    ReadEnvStr $1 REWORK_TELA
     ${If} ${Silent}
+    ${AndIf} $1 == ""
       ${GetParameters} $0
       ClearErrors
       ${GetOptions} $0 "--force-run" $1
