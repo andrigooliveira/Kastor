@@ -6,6 +6,8 @@
    banco de verdade. O último teste sorteia centenas de ações e quedas de
    conexão e confere as duas promessas: todo mundo termina igual, e nada que
    alguém escreveu some. SYNC_SEED repete um sorteio; SYNC_RUNS faz mais deles.
+   SYNC_ENGINE=rust roda tudo com o motor de desktop-tauri/core, e nuvem, com
+   os arquivos sob demanda do Windows.
    ─────────────────────────────────────────────────────────────── */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,6 +25,7 @@ const { Api } = require('../desktop/lib/api');
 const { SyncRoot } = require('../desktop/lib/engine');
 const names = require('../desktop/lib/names');
 const { cleanName } = require('../files-tree');
+const rust = ['rust', 'nuvem'].includes(process.env.SYNC_ENGINE) ? require('./rust-engine') : null, nuvem = !!rust?.CLOUD;
 
 const SCHEMA = 'files_sync_test' + Number(process.env.SYNC_FIRST || 0), root = fs.mkdtempSync(path.join(os.tmpdir(), 'rework-sync-test-'));
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -46,6 +49,7 @@ test.before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 test.after(async () => {
+  await rust?.stop();
   server.closeAllConnections(); await new Promise(r => server.close(r));
   await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end();
   fs.rmSync(root, { recursive: true, force: true });
@@ -56,7 +60,8 @@ async function pc(who, area, opt = {}) {
   if (area[0] === 'c') await pool.query(`INSERT INTO file_areas (org_id, area, created_at) VALUES ('org_a', $1, 0) ON CONFLICT DO NOTHING`, [area]); // sem as pastas padrão
   const dir = path.join(root, `pc${++n}-${who.replace(':', '')}`), bin = dir + '-lixeira', net = { before: null, after: null };
   fs.mkdirSync(dir); fs.mkdirSync(bin);
-  const make = () => new SyncRoot({
+  const via = rust && await rust.proxy(base, who, net);
+  const make = () => rust ? new rust.RustRoot({ area, dir, bin, base: via, who: who.split(':')[0], ...opt }) : new SyncRoot({
     area, dir, who: who.split(':')[0], settleMs: 0, ...opt,
     api: new Api({ base, fetchImpl: async (u, o) => { await net.before?.(u, o); const r = await fetch(u, { ...o, headers: { ...o.headers, 'x-who': who } }); await net.after?.(u, o); return r; } }),
     trash: async (full) => fs.renameSync(full, path.join(bin, `${++n}-${path.basename(full)}`))
@@ -66,12 +71,17 @@ async function pc(who, area, opt = {}) {
   c.restart = () => { c.s = make(); };
   c.sync = async () => { c.s.touch(); return c.s.sync(); };
   c.write = (f, d) => { fs.mkdirSync(path.dirname(c.p(f)), { recursive: true }); fs.writeFileSync(c.p(f), d); };
-  c.read = (f) => fs.readFileSync(c.p(f), 'utf8');
+  c.read = (f) => nuvem ? Buffer.from(c.ls()[f], 'latin1').toString('utf8') : fs.readFileSync(c.p(f), 'utf8');
+  c.bytes = (f) => fs.promises.readFile(c.p(f)); // sem travar o Node: no modo sob demanda, é ele quem serve o download
   c.ls = () => listDir(dir);
   return c;
 }
 function listDir(dir, pre = '') {
   const out = {};
+  if (nuvem) {
+    for (const [f, i] of Object.entries(rust.peek(dir))) out[f + (i.dir ? '/' : '')] = i.dir ? '' : fs.readFileSync(i.away ? files.storage.blobPath('org_a', i.hash) : path.join(dir, f)).toString('latin1').slice(0, 60);
+    return out;
+  }
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (names.ignored(e.name)) continue;
     const full = path.join(dir, e.name);
@@ -90,7 +100,9 @@ const pair = async (area, opt) => [await pc('ana', area, opt), await pc('bia', a
 async function settle(...pcs) { for (let i = 0; i < 4; i++) for (const c of pcs) assert.ok(['ok', 'hold'].includes(await c.sync()), c.s.status + ' ' + (c.s.error?.stack || '')); }
 async function equal(area, ...pcs) { const r = await remote(area); for (const c of pcs) assert.deepEqual(c.ls(), r); return r; }
 
-test('Nomes: o app aceita exatamente o que o servidor aceita', () => {
+test('Nomes: o app aceita exatamente o que o servidor aceita', async () => {
+  if (rust) for (const s of ['a.txt', ' a.txt', 'a. ', 'a<b>.txt', 'c\u0327a\u0303o.psd', 'ção.psd', 'x'.repeat(200) + '.psd', 'é'.repeat(178) + '.a', '😀'.repeat(100), '...', 'a\tb', '.env', 'con.txt', 'con', 'COM1.x', 'com10', 'lpt²', 'a.', '\ufeffa\u00a0', 'x.tmp', '~$a.docx', '._a', '.~lock.a#', 'Thumbs.db', 'A.PSD.CRDOWNLOAD', 'a.tar.gz', 'a.extensãolonga'])
+    assert.deepEqual(await rust.name(s), [names.serverName(s), names.okOnServer(s), names.okOnWindows(s), names.ignored(s), names.withSuffix(s, ' (2)')], 'Rust: ' + JSON.stringify(s));
   for (const s of ['a.txt', ' a.txt', 'a. ', 'a<b>.txt', 'ção.psd', 'ção.psd', 'x'.repeat(200) + '.psd', '...', 'a\tb', '.env', 'con.txt']) assert.equal(names.serverName(s), cleanName(s), JSON.stringify(s));
   assert.ok(names.okOnServer('ção.psd'), 'acento decomposto não é nome inválido');
   for (const s of ['con', 'NUL.txt', 'a.', 'a:b']) assert.ok(!names.okOnWindows(s), s);
@@ -158,13 +170,14 @@ test('Pasta sumida, disco vazio e erro de leitura nunca viram exclusão', async 
   const A = 'c:sumiu', [a, b] = await pair(A);
   for (let i = 0; i < 5; i++) a.write(`f${i}.txt`, 'c' + i); await settle(a, b);
   const all = await remote(A);
-  fs.renameSync(a.dir, a.dir + '-x'); assert.equal(await a.sync(), 'missing');
+  const solta = async () => { if (nuvem) await a.s.off(true); }; // registrada, a pasta raiz nem pode ser renomeada
+  await solta(); fs.renameSync(a.dir, a.dir + '-x'); assert.equal(await a.sync(), 'missing');
   fs.mkdirSync(a.dir); assert.equal(await a.sync(), 'missing', 'pasta vazia no lugar (HD trocado)');
   a.restart(); assert.equal(await a.sync(), 'missing', 'depois de reabrir o app também');
   assert.deepEqual(await remote(A), all);
-  fs.rmdirSync(a.dir); fs.renameSync(a.dir + '-x', a.dir); assert.equal(await a.sync(), 'ok');
-  const rd = fs.promises.readdir; fs.promises.readdir = async (p, o) => { if (String(p) === a.dir) throw Object.assign(new Error('leitura'), { code: 'EIO' }); return rd(p, o); };
-  try { assert.equal(await a.sync(), 'error'); } finally { fs.promises.readdir = rd; }
+  await solta(); fs.rmdirSync(a.dir); fs.renameSync(a.dir + '-x', a.dir); if (nuvem) a.restart(); assert.equal(await a.sync(), 'ok');
+  const rd = fs.promises.readdir; if (rust) await a.s.failRead(true); else fs.promises.readdir = async (p, o) => { if (String(p) === a.dir) throw Object.assign(new Error('leitura'), { code: 'EIO' }); return rd(p, o); };
+  try { assert.equal(await a.sync(), 'error'); } finally { fs.promises.readdir = rd; if (rust) await a.s.failRead(false); }
   assert.deepEqual(await remote(A), all);
   // Perdeu o controle local (state.json apagado ou estragado): reconhece pelo conteúdo.
   fs.writeFileSync(a.p('.rework/state.json'), '{"v":1,"ba'); a.restart(); await settle(a, b);
@@ -215,16 +228,17 @@ test('Queda no meio: envio e download continuam, e arquivo mudando não sobe mis
   a.net.before = (u) => { if (/\/parts\//.test(u)) parts++; }; parts = 0; a.restart();
   await settle(a); assert.equal(parts, 3, 'só as partes que faltavam');
   const id = (await api().json('GET', '/api/files/sync/tree?area=' + A)).items[0];
-  fs.mkdirSync(b.p('.rework/tmp'), { recursive: true }); fs.writeFileSync(b.p('.rework/tmp/' + id.hash), big.subarray(0, 100000));
+  fs.mkdirSync(b.p('.rework/tmp'), { recursive: true }); fs.writeFileSync(b.p('.rework/tmp/' + id.hash + (nuvem ? '.abrir' : '')), big.subarray(0, 100000));
   let range; b.net.before = (u, o) => { if (/content/.test(u)) range = o.headers.Range; };
-  await settle(b); assert.equal(range, 'bytes=100000-'); assert.ok(fs.readFileSync(b.p('grande.bin')).equals(big));
+  await settle(b); assert.ok((await b.bytes('grande.bin')).equals(big)); assert.equal(range, 'bytes=100000-');
   // Pedaço estragado: descarta e baixa de novo.
   const big2 = crypto.randomBytes(64 * 1024 * 2); a.write('grande.bin', big2); b.net.before = null; await settle(a);
-  fs.writeFileSync(b.p('.rework/tmp/' + sha(big2)), 'lixo'); await settle(b); assert.ok(fs.readFileSync(b.p('grande.bin')).equals(big2));
+  fs.writeFileSync(b.p('.rework/tmp/' + sha(big2) + (nuvem ? '.abrir' : '')), 'lixo'); await settle(b);
+  if (nuvem) await assert.rejects(b.bytes('grande.bin'), 'pedaço estragado não abre'); assert.ok((await b.bytes('grande.bin')).equals(big2));
   // Muda durante o envio.
   a.write('vivo.bin', crypto.randomBytes(64 * 1024 * 2)); let once = true;
   a.net.before = (u) => { if (once && /\/parts\/0/.test(u)) { once = false; a.write('vivo.bin', Buffer.alloc(64 * 1024 * 2, 7)); } };
-  await settle(a, b); assert.ok(fs.readFileSync(b.p('vivo.bin')).equals(Buffer.alloc(64 * 1024 * 2, 7)));
+  await settle(a, b); assert.ok((await b.bytes('vivo.bin')).equals(Buffer.alloc(64 * 1024 * 2, 7)));
   const v = await pool.query(`SELECT count(*)::int AS n FROM file_versions v JOIN file_nodes f ON f.id = v.node_id WHERE f.name = 'vivo.bin'`); assert.equal(v.rows[0].n, 1);
 });
 
@@ -241,7 +255,8 @@ test('Gerenciador: escolhe, sincroniza sozinho nos dois sentidos, pausa, guarda 
   const A = 'c:gerente', home = path.join(root, 'casa', 'reWork'), b = await pc('bia', A), avisos = [];
   b.write('Campanha/um.txt', 'um'); b.write('solto.txt', 'solto'); await settle(b);
   let status = null; const { Manager } = require('../desktop/lib/manager');
-  const make = () => new Manager({
+  const fake = (p) => status ? { status, body: { error: 'fora' } } : p === '/api/files/sync/me' ? { body: { user: { id: 'ana', name: 'Ana' }, orgs: [{ id: 'org_a', name: 'WSI' }] } } : p === '/api/files/sync/roots' ? { body: { roots: [{ area: A, name: 'Gerente: Ltda', type: 'client', role: 'team' }] } } : null;
+  const make = () => rust ? new rust.RustManager({ configFile: path.join(root, 'casa', 'config.json'), home, target: base, who: 'ana', fake }) : new Manager({
     configFile: path.join(root, 'casa', 'config.json'), home, pollMs: 200, engine: { settleMs: 0 }, seal: (s) => 'x' + s, open: (s) => s.slice(1), trash: async (f) => fs.rmSync(f, { recursive: true }),
     fetchImpl: async (u, o) => {
       if (status) return new Response('{"error":"fora"}', { status });
@@ -268,18 +283,80 @@ test('Gerenciador: escolhe, sincroniza sozinho nos dois sentidos, pausa, guarda 
     await m.pause(true); b.write('na pausa.txt', 'x'); await settle(b); await new Promise(r => setTimeout(r, 600)); assert.ok(!fs.existsSync(path.join(dir, 'na pausa.txt')));
     await m.pause(false); await until(() => fs.existsSync(path.join(dir, 'na pausa.txt')), 'continuar');
     fs.writeFileSync(path.join(home, 'perdido.txt'), '?'); await until(() => m.state().loose.join() === 'perdido.txt', 'avisar do que está solto');
-    m.close(); m = make(); m.on('notify', (t) => avisos.push(t)); await m.start(); assert.equal(m.state().roots.length, 1);
+    if (rust) { // busca e endereço, pelo mesmo caminho do menu do Explorer
+      assert.deepEqual((await m.search('LA')).map(x => x.file), ['de lá.txt']);
+      assert.match(await m.url(path.join(dir, 'Campanha', 'um.txt')), /\/org_a\/files\/item\/\w+/); assert.match(await m.url(dir), /\/org_a\/files\/clients\/gerente$/); assert.equal(await m.url(path.join(home, 'perdido.txt')), null);
+    }
+    if (nuvem) { // o registro da pasta some com o app fechado, e o Windows leva junto o que está só online
+      const era = await remote(A); await m.close(); assert.ok(await m.unlink()); assert.ok(!fs.existsSync(path.join(dir, 'na pausa.txt')) && fs.existsSync(path.join(dir, 'daqui.txt')));
+      m = make(); await m.start(); await until(() => fs.existsSync(path.join(dir, 'na pausa.txt')) && m.state().roots[0].status === 'ok', 'voltar sem excluir'); assert.deepEqual(await remote(A), era);
+    }
+    await m.close(); m = make(); m.on('notify', (t) => avisos.push(t)); await m.start(); assert.equal(m.state().roots.length, 1);
     status = 503; await until(() => m.state().phase === 'offline', 'sem conexão');
     status = null; await until(() => m.online, 'voltar'); await until(() => m.state().roots[0].status === 'ok', 'ok');
+    // Parar e voltar com a mesma pasta: o que o app tirou daqui não é exclusão da pessoa.
+    const antes = await remote(A); await m.choose([]); assert.deepEqual(m.state().loose.filter(x => x !== 'perdido.txt'), []); await m.choose([{ org: 'org_a', area: A, name: 'Gerente: Ltda' }]);
+    await until(() => m.state().roots[0]?.status === 'ok' && fs.existsSync(path.join(dir, 'de lá.txt')), 'voltar com a pasta'); assert.deepEqual(await remote(A), antes);
     const r = await m.choose([], { trash: true }); assert.deepEqual(r.kept, []); assert.ok(!fs.existsSync(dir)); assert.equal(Object.keys(await remote(A)).length, 6, 'no reWork nada muda');
     await m.choose([{ org: 'org_a', area: A, name: 'Gerente: Ltda' }]); status = 401; await until(() => m.state().phase === 'signedout', 'desconectado pelo reWork'); assert.ok(avisos.includes('Este computador foi desconectado'));
-  } finally { m.close(); }
+  } finally { await m.close(); }
+});
+
+test('Troca de app: o motor em Rust continua a pasta do Electron, e o contrário', { skip: (!rust || nuvem) && 'só com SYNC_ENGINE=rust' }, async () => {
+  const A = 'c:troca-app', a = await pc('ana', A), novo = a.s;
+  const velho = new SyncRoot({ area: A, dir: a.dir, who: 'ana', settleMs: 0, api: api(), trash: async (f) => fs.renameSync(f, path.join(a.bin, path.basename(f))) });
+  a.write('Peças/ção.psd', 'v1'); a.write('b.txt', 'b'); assert.equal(await velho.sync(), 'ok');
+  const tree = async () => (await api().json('GET', '/api/files/sync/tree?area=' + A)), was = await tree(), base = () => JSON.parse(fs.readFileSync(a.p('.rework/state.json'), 'utf8')).base, b0 = base();
+  assert.equal(await novo.sync(), 'ok'); assert.equal((await tree()).rev, was.rev, 'nada sobe nem desce de novo');
+  fs.renameSync(a.p('b.txt'), a.p('Peças/c.txt')); assert.equal(await novo.sync(), 'ok');
+  const now = await tree(); assert.equal(now.items.find(i => i.name === 'c.txt').id, was.items.find(i => i.name === 'b.txt').id, 'mesmo item, movido');
+  const b1 = base(); for (const id in b0) assert.deepEqual([b1[id].s, b1[id].m, b1[id].i, b1[id].h], [b0[id].s, b0[id].m, b0[id].i, b0[id].h], 'mesma leitura do disco');
+  const volta = new SyncRoot({ area: A, dir: a.dir, who: 'ana', settleMs: 0, api: api(), trash: async () => assert.fail('nada a excluir') });
+  assert.equal(await volta.sync(), 'ok'); assert.equal((await tree()).rev, now.rev); assert.deepEqual(a.ls(), await remote(A));
+});
+
+test('Sob demanda: aparece sem baixar, desce ao abrir, fica offline ou volta a ser só online', { skip: !nuvem && 'só com SYNC_ENGINE=nuvem' }, async () => {
+  const A = 'c:demanda', [a, b] = await pair(A), baixou = [], attrib = (f, ...x) => require('node:child_process').execFileSync('attrib', [...x, c2(f)]), c2 = (f) => b.p(f).replaceAll('/', '\\');
+  b.net.before = (u) => { if (/content/.test(u)) baixou.push(u); };
+  const at = (f) => rust.peek(b.dir)[f], away = (f) => at(f).away, big = crypto.randomBytes(300001);
+  a.write('Peças/um.psd', 'um'); a.write('Peças/dois.psd', 'dois'); a.write('video.bin', big); a.write('vazio.txt', ''); await settle(a, b);
+  assert.deepEqual(baixou, [], 'escolher a pasta não baixa nada');
+  assert.ok(away('video.bin') && away('Peças/um.psd')); assert.equal(fs.statSync(b.p('video.bin')).size, big.length, 'mostra o tamanho de verdade');
+  assert.ok(at('video.bin').insync && at('Peças').insync && at('vazio.txt').insync, 'marcado como igual ao reWork'); assert.ok(rust.peek(a.dir)['video.bin'].insync && !rust.peek(a.dir)['video.bin'].away, 'quem enviou continua com o arquivo');
+  // Abrir.
+  assert.ok((await b.bytes('video.bin')).equals(big)); assert.equal(baixou.length, 1); assert.ok(!away('video.bin'));
+  assert.ok((await b.bytes('video.bin')).equals(big)); await settle(b); assert.equal(baixou.length, 1, 'aberto uma vez, fica no computador'); assert.deepEqual(fs.readdirSync(b.p('.rework/tmp')), []);
+  // Editar o que estava só online, e receber a edição do outro lado.
+  await b.bytes('Peças/um.psd'); b.write('Peças/um.psd', 'um editado'); assert.ok(!at('Peças/um.psd').insync, 'editado deixa de estar igual'); await settle(b, a); await equal(A, a, b);
+  assert.equal(String(await a.bytes('Peças/um.psd')), 'um editado'); assert.ok(at('Peças/um.psd').insync);
+  // Somente online: libera agora, e abrir de novo deixa aqui.
+  attrib('video.bin', '-P', '+U'); await settle(b); assert.ok(away('video.bin')); assert.ok(!at('video.bin').unpinned);
+  assert.ok((await b.bytes('video.bin')).equals(big)); await settle(b); assert.ok(!away('video.bin'));
+  // Editado e "somente online" antes de sincronizar: primeiro sobe.
+  b.write('video.bin', 'trabalho novo'); attrib('video.bin', '-P', '+U'); await settle(b, a); await equal(A, a, b); assert.ok(away('video.bin')); assert.equal(String(await b.bytes('video.bin')), 'trabalho novo');
+  // Disponível offline: a pasta inteira, o que chegar nela e as versões novas.
+  for (const f of ['Peças', 'Peças/um.psd', 'Peças/dois.psd']) attrib(f, '+P', '-U');
+  a.write('Peças/tres.psd', 'três'); await settle(a, b); for (const f of ['um', 'dois', 'tres']) assert.ok(!away(`Peças/${f}.psd`), f);
+  a.write('Peças/dois.psd', 'dois v2'); await settle(a, b); assert.ok(!away('Peças/dois.psd') && at('Peças/dois.psd').pinned); assert.equal(fs.readFileSync(b.p('Peças/dois.psd'), 'utf8'), 'dois v2');
+  // Mover o que está só online não baixa e é o mesmo item.
+  a.write('mover.txt', 'mover'); await settle(a, b); const id = async (n) => (await api().json('GET', '/api/files/sync/tree?area=' + A)).items.find(i => i.name === n).id, was = await id('mover.txt'), antes = baixou.length;
+  fs.renameSync(b.p('mover.txt'), b.p('movido.txt')); await settle(b, a); assert.equal(await id('movido.txt'), was); assert.ok(away('movido.txt')); assert.equal(baixou.length, antes);
+  // Versão nova no servidor antes de o app saber: não abre errado, e se acerta sozinho.
+  a.write('movido.txt', 'versão 2'); await settle(a); await assert.rejects(b.bytes('movido.txt')); await settle(b); assert.equal(String(await b.bytes('movido.txt')), 'versão 2');
+  // Sem conexão, e com o app fechado: não abre, e nada vira exclusão ou arquivo vazio.
+  a.write('longe.txt', 'longe'); await settle(a, b); const ligado = b.net.before; b.net.before = () => { throw new Error('caiu'); };
+  await assert.rejects(b.bytes('longe.txt')); b.net.before = ligado; await b.s.off(); await assert.rejects(b.bytes('longe.txt'));
+  const tudo = await remote(A); fs.writeFileSync(b.p('.rework/state.json'), '{"v'); b.restart(); const n0 = baixou.length; await settle(b, a); assert.deepEqual(await equal(A, a, b), tudo, 'sem o controle local, reconhece tudo'); assert.equal(baixou.length, n0, 'e não baixa de novo');
+  assert.equal(String(await b.bytes('longe.txt')), 'longe');
+  // Excluído lá: o que está só online sai; o que tem conteúdo aqui vai para a Lixeira.
+  a.write('Fora/x.txt', 'x'); a.write('Fora/y.txt', 'y'); await settle(a, b); await b.bytes('Fora/x.txt'); fs.rmSync(a.p('Fora'), { recursive: true }); await settle(a, b); await equal(A, a, b);
+  const lixo = fs.readdirSync(b.bin); assert.equal(lixo.length, 1); assert.deepEqual(fs.readdirSync(path.join(b.bin, lixo[0])), ['x.txt']); assert.equal(fs.readFileSync(path.join(b.bin, lixo[0], 'x.txt'), 'utf8'), 'x');
 });
 
 /* ── Sorteio ── */
 function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 async function chaos(seed, steps) {
-  const R = rng(seed), pick = (l) => l[Math.floor(R() * l.length)], A = 'c:sorteio' + seed, pcs = await pair(A, { holdMin: 1e9 });
+  const R = rng(seed), pick = (l) => l[Math.floor(R() * l.length)], A = 'c:sorteio' + seed, pcs = await pair(A, { holdMin: 1e9, noHold: true });
   for (const c of pcs) { c.s.holdCheck = async () => { c.s.hold = null; }; c.mine = new Set(); c.log = []; }
   let k = 0; const NAMES = ['a', 'b', 'c', 'D', 'd'];
   const act = (c) => {
@@ -323,7 +400,7 @@ async function chaos(seed, steps) {
     const have = new Set((await pool.query('SELECT hash FROM file_versions')).rows.map(r => r.hash));
     for (const c of pcs) for (const v of c.mine) assert.ok(have.has(sha(v)), 'não chegou ao servidor: ' + v);
   } catch (e) { console.log(`SYNC_SEED=${seed}`);
-    if (process.env.SYNC_SEED) for (const c of pcs) console.log(c.dir, c.s.status, c.log.join('\n  '), [...c.s.base].map(([id, b]) => [id.slice(0, 5), b.p?.slice(0, 5), b.n, c.s.R?.get(id)?.p?.slice(0, 5), c.s.R?.get(id)?.n, c.s.L?.get(id) && c.s.rel(c.s.L.get(id))].join(' | ')), c.s.snapshot().issues);
+    if (process.env.SYNC_SEED) for (const c of pcs) console.log(c.dir, c.s.status, c.log.join('\n  '), [...c.s.base || []].map(([id, b]) => [id.slice(0, 5), b.p?.slice(0, 5), b.n, c.s.R?.get(id)?.p?.slice(0, 5), c.s.R?.get(id)?.n, c.s.L?.get(id) && c.s.rel(c.s.L.get(id))].join(' | ')), c.s.snapshot().issues);
     throw e;
   }
 }

@@ -1,0 +1,34 @@
+[package]
+name = "rework-core"
+version = "0.1.0"
+edition = "2021"
+description = "Motor de sincronização do reWork Arquivos, sem janela"
+publish = false
+
+[lib]
+name = "rework_core"
+
+# Só para os testes: o motor atrás de comandos em JSON (tests/files-sync.test.js).
+[[bin]]
+name = "rework-harness"
+path = "src/bin/harness.rs"
+
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+# native-tls: o HTTPS e os certificados do próprio sistema (vale com antivírus e proxy de empresa).
+ureq = { version = "2.12", default-features = false, features = ["json", "native-tls"] }
+native-tls = "0.2"
+notify = { version = "8", default-features = false }
+url = "2"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Storage_CloudFilters", "Win32_System_CorrelationVector", "Win32_System_IO", "Win32_Security"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

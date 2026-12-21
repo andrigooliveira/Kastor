@@ -70,7 +70,7 @@ function need() {
   for (const r of S.roots) {
     if (r.hold) note(`${files(r.hold.count)} excluídos em ${r.name}`, 'Foram excluídos neste computador. No reWork ainda estão todos lá. Se confirmar, vão para a lixeira do reWork, onde ficam por 30 dias.', b('Trazer de volta', 'hold', { key: r.key, del: false }) + b('Excluir no reWork', 'hold', { key: r.key, del: true }, 'danger'));
     if (r.status === 'missing') note(`Pasta não encontrada: ${r.name}`, `Ela não está mais em <b>${esc(r.dir)}</b>. No reWork nada foi excluído. Se você a moveu, devolva ao lugar.`, b('Baixar de novo', 'repair', { key: r.key }) + b('Parar de sincronizar', 'forget', { key: r.key }));
-    if (r.status === 'gone') note(`Sem acesso a ${r.name}`, 'A pasta foi excluída no reWork ou você deixou de ter acesso. Os arquivos continuam neste computador.', b('Tirar da lista', 'forget', { key: r.key }));
+    if (r.status === 'gone') note(`Sem acesso a ${r.name}`, `A pasta foi excluída no reWork ou você deixou de ter acesso. ${S.onDemand ? 'O que já foi baixado continua' : 'Os arquivos continuam'} neste computador.`, b('Tirar da lista', 'forget', { key: r.key }));
     if (r.status === 'error') note(`Não deu para sincronizar ${r.name}`, 'O app tenta de novo sozinho a cada 30 segundos.');
     for (const i of r.issues) note(`${base(i.file)} não sincronizou`, `${esc(i.text)} <span class="dim">${esc(r.name)}${folderOf(i.file) ? ' / ' + esc(folderOf(i.file)) : ''}</span>`, b('Mostrar na pasta', 'revealItem', { key: r.key, file: i.file }));
   }
@@ -106,7 +106,7 @@ function row(x, cols) {
 
 /* ── Páginas ── */
 function home() {
-  if (!S.roots.length) return `<section class="card wide">${status()}<div class="empty"><p>Escolha os clientes e pastas que você quer ter neste computador. Eles ficam copiados aqui e funcionam sem internet.</p><button class="btn main" data-go="choose">Escolher pastas</button></div></section>`;
+  if (!S.roots.length) return `<section class="card wide">${status()}<div class="empty"><p>Escolha os clientes e pastas que você quer ter neste computador. ${S.onDemand ? 'Tudo aparece na pasta, e cada arquivo só é baixado quando você abrir.' : 'Eles ficam copiados aqui e funcionam sem internet.'}</p><button class="btn main" data-go="choose">Escolher pastas</button></div></section>`;
   const list = rows().slice(0, 12), warn = S.phase === 'attention';
   return `<section class="card">${status()}
     ${warn ? `<button class="callout" data-go="notifications">${ic('alert')}<span>Veja o que precisa de você em Notificações</span>${ic('right')}</button>` : ''}
@@ -132,7 +132,7 @@ function settings() {
   const roots = S.roots.map(r => `<div class="srow">${ic('folder')}<span class="t"><span>${esc(r.name)}</span><small>${r.role === 'view' ? 'Só ver · ' : ''}${files(r.files)}</small></span><button class="btn sm" data-do="openRoot" data-arg="${J({ key: r.key })}">Abrir</button></div>`).join('');
   return `<section class="card fill"><div class="scroll pad">
     <h2 class="h">Pastas neste computador</h2>
-    <div class="group">${roots || '<p class="quiet">Nenhuma pasta escolhida.</p>'}<div class="srow"><span class="t"><small>Os arquivos ficam copiados no computador e funcionam sem internet.</small></span><button class="btn sm main" data-go="choose">Escolher pastas</button></div></div>
+    <div class="group">${roots || '<p class="quiet">Nenhuma pasta escolhida.</p>'}<div class="srow"><span class="t"><small>${S.onDemand ? 'Cada arquivo é baixado quando você abre. Para ter algo sem internet, clique com o botão direito nele e escolha "Tornar disponível offline".' : 'Os arquivos ficam copiados no computador e funcionam sem internet.'}</small></span><button class="btn sm main" data-go="choose">Escolher pastas</button></div></div>
     <h2 class="h">Local da pasta reWork</h2>
     <div class="group"><div class="srow">${ic('folderOpen')}<span class="t"><span title="${esc(S.home)}">${esc(S.home)}</span>${S.roots.length ? '<small>Para trocar de lugar, primeiro desmarque todas as pastas.</small>' : ''}</span><button class="btn sm" data-do="openHome">Abrir</button><button class="btn sm" data-do="home" ${S.roots.length ? 'disabled' : ''}>Trocar</button></div></div>
     <h2 class="h">Sistema</h2>
@@ -182,7 +182,7 @@ function choose() {
     }
     if (!total) body += '<p class="quiet">O reWork Arquivos ainda não está ligado para a sua organização, ou você não tem pastas.</p>';
   }
-  return `<section class="card fill"><div class="st"><h1>Escolher pastas</h1></div><p class="st-sub">O que você marcar fica copiado neste computador, em ${esc(S.home)}.</p>
+  return `<section class="card fill"><div class="st"><h1>Escolher pastas</h1></div><p class="st-sub">${S.onDemand ? `O que você marcar aparece em ${esc(S.home)}, sem ocupar espaço até você abrir.` : `O que você marcar fica copiado neste computador, em ${esc(S.home)}.`}</p>
     <div class="scroll" id="list">${body}</div>
     <div class="card-foot end">${S.roots.length ? '' : '<button class="btn ghost" data-do="home">Trocar lugar</button><span class="grow"></span>'}<button class="btn" data-go="back">Cancelar</button><button class="btn main" data-do="savePicks" ${ui.choices && !ui.busy ? '' : 'disabled'}>${ui.busy ? 'Salvando' : 'Salvar'}</button></div></section>`;
 }
