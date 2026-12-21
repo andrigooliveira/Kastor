@@ -73,9 +73,9 @@ async function pin() {
 function fromExplorer(argv) {
   const i = argv.findIndex(a => a === '--link' || a === '--web'); if (i < 0 || !argv[i + 1]) return false;
   if (!m) return true;
-  const full = path.resolve(argv[i + 1]), at = itemAt(full), url = at && m.webUrl(at.key, at.file);
+  const full = path.resolve(argv[i + 1]), home = !path.relative(m.cfg.home, full), at = itemAt(full), url = home ? m.cfg.server + '/files' : at && m.webUrl(at.key, at.file);
   const say = (title, body) => new Notification({ title, body, silent: true, icon: asset('app.png') }).show();
-  if (!url || (at.file && url.endsWith('/files'))) { say('Ainda não está no reWork', `${path.basename(full)} ainda não foi enviado. Espere sincronizar e tente de novo.`); return true; }
+  if (!url || (!home && at.file && url.endsWith('/files'))) { say('Ainda não está no reWork', `${path.basename(full)} ainda não foi enviado. Espere sincronizar e tente de novo.`); return true; }
   if (argv[i] === '--web') web(url);
   else { require('electron').clipboard.writeText(url); say('Link copiado', `O link de ${path.basename(full)} está na área de transferência. Só abre para quem tem acesso no reWork.`); }
   return true;

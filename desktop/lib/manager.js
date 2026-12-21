@@ -83,7 +83,11 @@ class Manager extends EventEmitter {
     const x = this.roots.get(key); if (!x) return null;
     const rel = path.normalize(String(file || '')), e = rel && rel !== '.' ? x.sync.entries().find(i => i.file === rel) : null;
     const s = this.cfg.server + '/' + encodeURIComponent(x.r.org);
-    return e ? s + '/files/item/' + encodeURIComponent(e.id) : s + '/files';
+    if (e) return s + '/files/item/' + encodeURIComponent(e.id);
+    // A própria pasta sincronizada: a área dela no reWork (cliente, equipe ou compartilhada).
+    const a = String(x.r.area || ''), id = encodeURIComponent(a.slice(2));
+    if (!rel || rel === '.') return s + (a[0] === 's' ? '/files/shared/' + id : a[0] === 'w' ? '/files/teams/' + id : a[0] === 'c' ? '/files/clients/' + id : '/files');
+    return s + '/files';
   }
   async refresh() {
     const me = await this.api().json('GET', '/api/files/sync/me');

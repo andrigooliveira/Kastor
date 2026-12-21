@@ -8,5 +8,7 @@
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "br.rework.desktop"
     DeleteRegKey HKCU "Software\Classes\AllFilesystemObjects\shell\reWork.link"
     DeleteRegKey HKCU "Software\Classes\AllFilesystemObjects\shell\reWork.web"
+    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\reWork.link"
+    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\reWork.web"
   ${endIf}
 !macroend
