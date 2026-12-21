@@ -242,6 +242,10 @@ function removeCredentials(userId) {
 const SESSION_TTL_MS = (Number(process.env.KASTOR_SESSION_DAYS) > 0 ? Number(process.env.KASTOR_SESSION_DAYS) : 30) * 24 * 60 * 60 * 1000;
 const SESSIONS_PER_USER = 10;
 const TOUCH_EVERY_MS = 10 * 60 * 1000;
+/* Sessão do app de sincronização (scope 'files'): só alcança o Arquivos,
+   renova sozinha enquanto o computador estiver em uso e não disputa vaga com
+   as do navegador. */
+const isSync = (s) => !!(s.data && s.data.scope === 'files');
 
 function cleanupExpired() {
   const now = Date.now();
@@ -258,7 +262,7 @@ function addToken(userId, data = {}, opts = {}) {
   const rec = { tokenHash: hashToken(token), userId, createdAt: now, expiresAt: now + ttl, lastSeenAt: now, data: { ...data } };
   sessions.set(rec.tokenHash, rec);
   persist('nova sessão', b => b.authUpsertSession(rec));
-  const mine = [...sessions.values()].filter(s => s.userId === userId).sort((a, b) => a.createdAt - b.createdAt);
+  const mine = [...sessions.values()].filter(s => s.userId === userId && isSync(s) === isSync(rec)).sort((a, b) => a.createdAt - b.createdAt);
   for (const old of mine.slice(0, Math.max(0, mine.length - SESSIONS_PER_USER))) {
     sessions.delete(old.tokenHash);
     persist('sessão antiga', b => b.authDeleteSession(old.tokenHash));
@@ -273,13 +277,14 @@ function sessionForToken(token) {
   if (s.expiresAt && s.expiresAt <= now) return null;
   if (!s.lastSeenAt || now - s.lastSeenAt > TOUCH_EVERY_MS) {
     s.lastSeenAt = now;
+    if (isSync(s)) s.expiresAt = now + SESSION_TTL_MS;
     persist('sessão vista', b => b.authUpsertSession(s));
   }
   return s;
 }
 function userIdForToken(token) {
   const s = sessionForToken(token);
-  return s ? s.userId : null;
+  return s && !isSync(s) ? s.userId : null;
 }
 function setSessionData(token, patch) {
   const s = sessionForToken(token);

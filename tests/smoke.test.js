@@ -313,6 +313,19 @@ test('Dispositivos e login com QR Code', async () => {
   assert.equal(d2.body.status, 'denied');
   assert.ok(!ck(d2));
 
+  // App do Windows: recebe a chave no corpo (sem cookie), e ela só abre o Arquivos.
+  const s3 = (await postJson('/api/login/qr', { app: 'desktop', name: 'PC da <Ana>' })).body;
+  assert.equal((await req(`/api/me/qr-login/${s3.token}`, { headers: as(phone, UA_PHONE) })).body.request.name, 'PC da Ana');
+  assert.equal((await req(`/api/me/qr-login/${s3.token}/approve`, { method: 'POST', headers: as(phone, UA_PHONE) })).status, 200);
+  const d3 = await postJson('/api/login/qr/poll', { token: s3.token, pollKey: s3.pollKey });
+  assert.ok(d3.body.token && !ck(d3));
+  const key = { Authorization: 'Bearer ' + d3.body.token };
+  assert.equal((await req('/api/files/sync/me', { headers: key })).status, 200);
+  for (const p of ['/api/me', '/api/bootstrap', '/api/me/sessions']) assert.equal((await req(p, { headers: key })).status, 403, p);
+  const app = (await req('/api/me/sessions', { headers: as(phone, UA_PHONE) })).body.sessions.find(x => x.app === 'desktop');
+  assert.equal((await req(`/api/me/sessions/${app.id}/revoke`, { method: 'POST', headers: as(phone, UA_PHONE) })).status, 200);
+  assert.equal((await req('/api/files/sync/me', { headers: key })).status, 401);
+
   // Desconectar os outros: fica só este.
   await loginCookie('admin', 'admin123');
   const ro = await req('/api/me/sessions/revoke-others', { method: 'POST', headers: as(phone, UA_PHONE) });

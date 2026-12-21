@@ -48,6 +48,7 @@ async function boot(extra = {}) {
     canAccess: (u, area) => (u.id === 'u2' ? area === 'c:c2' : ['c:c1', 'c:c2', 'w:w1'].includes(area)),
     areaInfo: (u) => (u.id === 'u2' ? ['c:c2'] : ['c:c1', 'c:c2', 'w:w1']),
     mime: { png: 'image/png', mp4: 'video/mp4' }, inlineSafe: new Set(['png', 'mp4']),
+    areaName: (a) => 'Nome ' + a, syncInfo: (req) => ({ user: { id: req.user.id } }),
     makeThumb: async (src, dest) => { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, 'mini'); }, ...extra
   });
   await api.init();
@@ -725,4 +726,54 @@ test('Copiar e mover entre clientes: pasta inteira, nomes, versão atual e acess
   assert.deepEqual((await place(nota, 'org_a:u2')).body, { area: 's:' + mine.id, folder: null, file: nota });
   assert.equal((await place((await folder('Fechada')).id, 'org_a:u2')).status, 404);
   assert.equal((await place(mine.id, 'org_b:u1')).status, 404);
+});
+
+test('Sincronização: revisão, árvore, conflito sem substituir e exclusão só do que a pessoa viu', async () => {
+  const get = async (p, who) => (await call('GET', '/api/files/sync/' + p, null, who)).body;
+  const rev = async (a = 'c:c1', who) => (await get('revs?areas=' + a, who)).revs[a];
+  const d = (await call('POST', '/api/files/folders', { area: 'c:c1', name: 'Sincro' })).body;
+  const v1 = Buffer.from('um'), v2 = Buffer.from('dois'), v3 = Buffer.from('tres');
+  const up = async (data, name, sync, who) => {
+    const u = (await call('POST', '/api/files/uploads', { name, size: data.length, parentId: d.id, sync: { hash: sha(data), conflictName: 'a (conflito).txt', ...sync } }, who)).body;
+    await part(u.id, 0, data, {}, who);
+    return call('POST', `/api/files/uploads/${u.id}/finish`, {}, who);
+  };
+  const names = async () => (await get('tree?area=c:c1')).items.filter(i => i.parentId === d.id).map(i => [i.name, i.hash]).sort();
+  let before = (await rev()).rev;
+  const bump = async (msg) => { const r = (await rev()).rev; assert.ok(r > before, msg); before = r; };
+
+  const a = (await up(v1, 'a.txt')).body.nodeId; await bump('criar');
+  assert.equal((await rev()).rev, before, 'sem mudança, o número fica');
+  assert.equal((await up(v2, 'a.txt', { baseId: a, baseHash: sha(v1) })).body.nodeId, a, 'versão nova');
+  const c = (await up(v3, 'a.txt', { baseId: a, baseHash: sha(v1) })).body.nodeId; // partiu da versão velha
+  assert.notEqual(c, a);
+  assert.deepEqual(await names(), [['a (conflito).txt', sha(v3)], ['a.txt', sha(v2)]]);
+  assert.equal((await up(v2, 'a.txt')).body.nodeId, a, 'mesmo conteúdo não duplica');
+  await up(v1, 'a.txt'); // arquivo novo com nome que já existe
+  assert.equal((await names()).length, 3);
+  const bad = (await call('POST', '/api/files/uploads', { name: 'x.txt', size: 2, parentId: d.id, sync: { hash: sha(v2) } })).body;
+  await part(bad.id, 0, v1);
+  assert.equal((await call('POST', `/api/files/uploads/${bad.id}/finish`, {})).body.code, 'mismatch');
+  assert.equal((await call('DELETE', '/api/files/uploads/' + bad.id)).status, 200);
+
+  // Editou um arquivo que outra pessoa renomeou: a versão vai para ele, com o nome novo.
+  await call('PATCH', '/api/files/nodes/' + a, { name: 'b.txt' }); await bump('renomear');
+  assert.equal((await up(v3, 'a.txt', { baseId: a, baseHash: sha(v2) })).body.nodeId, a);
+
+  const seen = async () => sha(Buffer.from((await get('tree?area=c:c1')).items.filter(i => i.id === d.id || i.parentId === d.id).map(i => `${i.id}:${i.hash || ''}`).sort().join('\n')));
+  const old = await seen();
+  await call('POST', '/api/files/folders', { area: 'c:c1', name: 'De outra pessoa', parentId: d.id });
+  assert.equal((await call('DELETE', `/api/files/sync/nodes/${d.id}?seen=${old}`)).body.code, 'changed');
+  assert.equal((await call('DELETE', `/api/files/sync/nodes/${d.id}?seen=${await seen()}`)).status, 200); await bump('excluir');
+
+  // Acesso: área de outro vira null, e a pasta compartilhada não mostra o que há acima.
+  assert.equal(await rev('c:c1', 'org_a:u2'), null);
+  const s = (await call('POST', '/api/files/folders', { area: 'c:c1', name: 'So ver' })).body;
+  await call('PUT', `/api/files/nodes/${s.id}/shares/u3`, { role: 'view' });
+  const inner = (await send(v1, 'dentro.txt', undefined, { parentId: s.id })).body.nodeId, FL = 'org_a:u3:fl';
+  assert.deepEqual((await get('roots', FL)).roots.filter(r => r.name === 'So ver'), [{ area: 's:' + s.id, name: 'So ver', type: 'shared', role: 'view' }]);
+  assert.deepEqual((await get('tree?area=s:' + s.id, FL)).items.map(i => [i.id, i.parentId]), [[inner, null]]);
+  assert.equal((await rev('s:' + s.id, FL)).role, 'view');
+  assert.equal((await call('DELETE', `/api/files/sync/nodes/${inner}?seen=x`, null, FL)).status, 403);
+  assert.equal((await call('POST', '/api/files/uploads', { area: 's:' + s.id, name: 'dentro.txt', size: 2, sync: { hash: sha(v2), baseId: inner } }, FL)).status, 403);
 });

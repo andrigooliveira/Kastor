@@ -10015,6 +10015,7 @@ const DV_VIA = { password: 'Entrou com senha', discord: 'Entrou com Discord', go
 let _dvList = null;
 const dvIcon = (s) => s.type === 'mobile' ? 'smartphone' : s.type === 'tablet' ? 'tablet' : 'laptop';
 function dvName(s) {
+  if (s.app === 'desktop') return `reWork para Windows${s.name ? ` · ${s.name}` : ''}`;
   const dev = s.device || s.os;
   if (s.browser && dev) return `${s.browser} no ${dev}`;
   return s.browser || dev || 'Dispositivo desconhecido';
@@ -10292,6 +10293,7 @@ function qraRender() {
   } else if (q.state === 'done') {
     body.innerHTML = result('circle-check', 'ok', 'Acesso liberado', q.twoFactor
       ? 'Para concluir, digite no computador o código do seu app autenticador.'
+      : q.req?.app === 'desktop' ? 'Pode voltar para o app. Este computador vai aparecer na lista de dispositivos.'
       : 'O computador já está entrando na sua conta. Ele vai aparecer na lista de dispositivos.');
     foot.innerHTML = '<button class="btn btn-confirm" onclick="closeQrApprove()">Concluir</button>';
   } else if (q.state === 'denied') {
@@ -10300,7 +10302,7 @@ function qraRender() {
   } else {
     const r = q.req || {};
     const place = dvPlace(r.loc);
-    body.innerHTML = `<p class="tf-lead">Alguém pediu para entrar na sua conta <b>${esc((me && me.name) || '')}</b> pelo QR Code:</p>
+    body.innerHTML = `<p class="tf-lead">${r.app === 'desktop' ? `O app de sincronização quer se conectar à conta <b>${esc((me && me.name) || '')}</b>:` : `Alguém pediu para entrar na sua conta <b>${esc((me && me.name) || '')}</b> pelo QR Code:`}</p>
       <div class="qra-dev">
         <span class="tf-opt-ic"><i data-lucide="${dvIcon(r)}"></i></span>
         <div class="tf-opt-info">
@@ -10309,7 +10311,7 @@ function qraRender() {
           <div class="tf-opt-sub">${esc(`Pedido ${fmtRelativeTime(r.createdAt)}`)}</div>
         </div>
       </div>
-      <div class="qra-warn"><i data-lucide="shield-alert"></i><span>Só permita se foi você quem abriu esse código, num computador à sua frente. Quem entrar terá acesso à sua conta.</span></div>`;
+      <div class="qra-warn"><i data-lucide="shield-alert"></i><span>${r.app === 'desktop' ? 'Só permita se foi você quem abriu o app neste computador. Ele terá acesso aos seus Arquivos, e a mais nada da conta.' : 'Só permita se foi você quem abriu esse código, num computador à sua frente. Quem entrar terá acesso à sua conta.'}</span></div>`;
     const busy = q.state === 'busy';
     foot.innerHTML = `<button class="btn btn-ghost" onclick="qraDecide(false)"${busy ? ' disabled' : ''}>Recusar</button>
       <button class="btn btn-confirm" onclick="qraDecide(true)"${busy ? ' disabled' : ''}>${busy ? 'Liberando…' : 'Permitir acesso'}</button>`;

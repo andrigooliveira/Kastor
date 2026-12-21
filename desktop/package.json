@@ -1,0 +1,33 @@
+{
+  "name": "rework-desktop",
+  "productName": "reWork",
+  "version": "0.1.0",
+  "description": "reWork para Windows: sincroniza o reWork Arquivos com uma pasta do computador",
+  "author": "reWork",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node build/icons.js",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "br.rework.desktop",
+    "directories": { "output": "dist" },
+    "files": ["main.js", "preload.js", "explorer.js", "lib/**", "ui/**", "assets/**"],
+    "electronLanguages": ["pt-BR", "en-US"],
+    "win": { "icon": "assets/app.ico" },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "reWork-Instalador-${version}.exe",
+      "shortcutName": "reWork",
+      "runAfterFinish": true,
+      "include": "build/installer.nsh"
+    }
+  }
+}

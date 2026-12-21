@@ -1,0 +1,334 @@
+/* ───────────────────────────────────────────────────────────────
+   reWork Arquivos — motor de sincronização do app do Windows (desktop/lib)
+   Roda com: npm test. Precisa de TEST_DATABASE_URL (pulado sem ela).
+
+   Dois "computadores" de verdade (duas pastas no disco) contra o servidor e o
+   banco de verdade. O último teste sorteia centenas de ações e quedas de
+   conexão e confere as duas promessas: todo mundo termina igual, e nada que
+   alguém escreveu some. SYNC_SEED repete um sorteio; SYNC_RUNS faz mais deles.
+   ─────────────────────────────────────────────────────────────── */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const TEST_DB_URL = process.env.TEST_DATABASE_URL;
+if (!TEST_DB_URL) { console.warn('\n⚠️  TEST_DATABASE_URL não definida — testes de sincronização pulados.\n'); process.exit(0); }
+const express = require('express');
+const { Pool } = require('pg');
+const { setupFiles } = require('../files');
+const { Api } = require('../desktop/lib/api');
+const { SyncRoot } = require('../desktop/lib/engine');
+const names = require('../desktop/lib/names');
+const { cleanName } = require('../files-tree');
+
+const SCHEMA = 'files_sync_test' + Number(process.env.SYNC_FIRST || 0), root = fs.mkdtempSync(path.join(os.tmpdir(), 'rework-sync-test-'));
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+let pool, server, base, files, n = 0;
+
+test.before(async () => {
+  pool = new Pool({ connectionString: TEST_DB_URL, options: `-c search_path=${SCHEMA}` });
+  await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+  await pool.query(`CREATE SCHEMA ${SCHEMA}`);
+  const app = express();
+  app.use(express.json());
+  files = setupFiles(app, {
+    pool, dir: path.join(root, 'servidor'), allowNoBackup: true, minFreeBytes: 0, partSize: 64 * 1024, log: { error() {}, warn() {} }, orgs: new Set(['org_a']),
+    requireAuth: (req, res, next) => { const [id, fl] = String(req.get('x-who')).split(':'); req.org = { id: 'org_a' }; req.user = { id, isFreelancer: !!fl }; next(); },
+    blockFreelancer: (req, res, next) => next(), storageLimitError: () => null, onShare() {},
+    orgPeople: () => [{ id: 'ana' }, { id: 'bia' }, { id: 'caio', isFreelancer: true }],
+    canAccess: (u, area) => area.startsWith('c:'), areaInfo: () => [], mime: {}, inlineSafe: new Set()
+  });
+  await files.init();
+  await new Promise(r => { server = app.listen(0, '127.0.0.1', r); });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+test.after(async () => {
+  server.closeAllConnections(); await new Promise(r => server.close(r));
+  await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/* Um computador: a pasta, a lixeira e o motor. `net` deixa o teste derrubar a conexão. */
+async function pc(who, area, opt = {}) {
+  if (area[0] === 'c') await pool.query(`INSERT INTO file_areas (org_id, area, created_at) VALUES ('org_a', $1, 0) ON CONFLICT DO NOTHING`, [area]); // sem as pastas padrão
+  const dir = path.join(root, `pc${++n}-${who.replace(':', '')}`), bin = dir + '-lixeira', net = { before: null, after: null };
+  fs.mkdirSync(dir); fs.mkdirSync(bin);
+  const make = () => new SyncRoot({
+    area, dir, who: who.split(':')[0], settleMs: 0, ...opt,
+    api: new Api({ base, fetchImpl: async (u, o) => { await net.before?.(u, o); const r = await fetch(u, { ...o, headers: { ...o.headers, 'x-who': who } }); await net.after?.(u, o); return r; } }),
+    trash: async (full) => fs.renameSync(full, path.join(bin, `${++n}-${path.basename(full)}`))
+  });
+  const c = { dir, bin, net, s: make(), p: (f) => path.join(dir, f) };
+  await c.s.prepare();
+  c.restart = () => { c.s = make(); };
+  c.sync = async () => { c.s.touch(); return c.s.sync(); };
+  c.write = (f, d) => { fs.mkdirSync(path.dirname(c.p(f)), { recursive: true }); fs.writeFileSync(c.p(f), d); };
+  c.read = (f) => fs.readFileSync(c.p(f), 'utf8');
+  c.ls = () => listDir(dir);
+  return c;
+}
+function listDir(dir, pre = '') {
+  const out = {};
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (names.ignored(e.name)) continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) { out[pre + e.name + '/'] = ''; Object.assign(out, listDir(full, pre + e.name + '/')); } else out[pre + e.name] = fs.readFileSync(full).toString('latin1').slice(0, 60);
+  }
+  return out;
+}
+const api = (who = 'ana') => new Api({ base, fetchImpl: (u, o) => fetch(u, { ...o, headers: { ...o.headers, 'x-who': who } }) });
+async function remote(area) {
+  const { items } = await api().json('GET', '/api/files/sync/tree?area=' + area), by = new Map(items.map(i => [i.id, i])), out = {};
+  const full = (i) => (i.parentId ? full(by.get(i.parentId)) + '/' : '') + i.name;
+  for (const i of items) out[full(i) + (i.kind === 'folder' ? '/' : '')] = i.kind === 'folder' ? '' : fs.readFileSync(files.storage.blobPath('org_a', i.hash)).toString('latin1').slice(0, 60);
+  return out;
+}
+const pair = async (area, opt) => [await pc('ana', area, opt), await pc('bia', area, opt)];
+async function settle(...pcs) { for (let i = 0; i < 4; i++) for (const c of pcs) assert.ok(['ok', 'hold'].includes(await c.sync()), c.s.status + ' ' + (c.s.error?.stack || '')); }
+async function equal(area, ...pcs) { const r = await remote(area); for (const c of pcs) assert.deepEqual(c.ls(), r); return r; }
+
+test('Nomes: o app aceita exatamente o que o servidor aceita', () => {
+  for (const s of ['a.txt', ' a.txt', 'a. ', 'a<b>.txt', 'ção.psd', 'ção.psd', 'x'.repeat(200) + '.psd', '...', 'a\tb', '.env', 'con.txt']) assert.equal(names.serverName(s), cleanName(s), JSON.stringify(s));
+  assert.ok(names.okOnServer('ção.psd'), 'acento decomposto não é nome inválido');
+  for (const s of ['con', 'NUL.txt', 'a.', 'a:b']) assert.ok(!names.okOnWindows(s), s);
+  for (const s of ['~$relatorio.docx', 'x.tmp', 'Thumbs.db', '~ai-123.tmp']) assert.ok(names.ignored(s), s);
+  for (const s of ['tmp', 'relatorio~1.docx', 'a.tmp.psd', '~rascunho.txt']) assert.ok(!names.ignored(s), s);
+});
+
+test('Ida e volta: criar, editar, renomear, mover e excluir, com pastas', async () => {
+  const A = 'c:ida', [a, b] = await pair(A);
+  a.write('Campanha/Peças/final.psd', 'v1'); a.write('leia.txt', 'oi'); a.write('vazio.txt', ''); a.write('grande.bin', crypto.randomBytes(200000)); a.write('~$leia.txt', 'trava');
+  await settle(a, b); await equal(A, a, b);
+  assert.equal(b.read('Campanha/Peças/final.psd'), 'v1');
+  const was = (await api().json('GET', '/api/files/sync/tree?area=' + A)).items;
+
+  b.write('Campanha/Peças/final.psd', 'v2');
+  fs.renameSync(b.p('leia.txt'), b.p('Campanha/LEIA-ME.txt'));
+  await settle(b, a); await equal(A, a, b);
+  fs.renameSync(a.p('Campanha'), a.p('Campanha 2026'));
+  await settle(a, b);
+  fs.renameSync(a.p('Campanha 2026'), a.p('campanha 2026')); // só a caixa das letras
+  fs.writeFileSync(a.p('grande.tmp'), 'novo'); fs.rmSync(a.p('grande.bin')); fs.renameSync(a.p('grande.tmp'), a.p('grande.bin')); // como o Photoshop grava
+  await settle(a, b); const r = await equal(A, a, b);
+  assert.ok('campanha 2026/Peças/final.psd' in r);
+  const now = (await api().json('GET', '/api/files/sync/tree?area=' + A)).items, id = (l, nm) => l.find(i => i.name === nm)?.id;
+  for (const [x, y] of [['Campanha', 'campanha 2026'], ['leia.txt', 'LEIA-ME.txt'], ['final.psd', 'final.psd'], ['grande.bin', 'grande.bin']]) assert.equal(id(was, x), id(now, y), 'mesmo item, com o histórico: ' + y);
+
+  fs.rmSync(b.p('campanha 2026'), { recursive: true });
+  await settle(b, a); assert.deepEqual(Object.keys(await equal(A, a, b)).sort(), ['grande.bin', 'vazio.txt']);
+  assert.equal(fs.readdirSync(a.bin).length, 1, 'no outro computador foi para a Lixeira');
+  const before = a.s.rev; await a.sync(); assert.equal(a.s.rev, before, 'parado não mexe em nada');
+});
+
+test('Conflito: os dois editam, criam com o mesmo nome, e editar vence excluir', async () => {
+  const A = 'c:conflito', [a, b] = await pair(A);
+  a.write('peça.psd', 'base'); a.write('apagar/x.txt', 'x'); a.write('apagar/y.txt', 'y'); await settle(a, b);
+  a.write('peça.psd', 'da Ana'); b.write('peça.psd', 'da Bia');
+  a.write('novo.txt', 'novo da Ana'); b.write('novo.txt', 'novo da Bia'); a.write('igual.txt', 'igual'); b.write('igual.txt', 'igual');
+  fs.rmSync(a.p('apagar'), { recursive: true }); b.write('apagar/x.txt', 'x editado'); b.write('apagar/z.txt', 'z');
+  await settle(a, b);
+  const r = await equal(A, a, b), vals = Object.values(r);
+  for (const v of ['da Ana', 'da Bia', 'novo da Ana', 'novo da Bia', 'x editado', 'z']) assert.equal(vals.filter(x => x === v).length, 1, v);
+  assert.equal(r['peça.psd'], 'da Ana'); assert.equal(r['novo.txt'], 'novo da Ana');
+  assert.ok(Object.keys(r).some(k => /^peça \(conflito de bia \d{4}-\d\d-\d\d\)\.psd$/.test(k)), Object.keys(r).join());
+  assert.equal(vals.filter(v => v === 'igual').length, 1);
+  assert.ok(!('apagar/y.txt' in r));
+  fs.rmSync(b.p('novo.txt')); a.write('novo.txt', 'ainda quero'); await settle(a, b);
+  assert.equal((await equal(A, a, b))['novo.txt'], 'ainda quero');
+});
+
+test('Troca de nomes, e pasta movida de um lado enquanto o outro edita dentro', async () => {
+  const A = 'c:troca', [a, b] = await pair(A);
+  a.write('1.txt', 'um'); a.write('2.txt', 'dois'); a.write('P/Q/f.txt', 'f'); a.write('R/g.txt', 'g'); await settle(a, b);
+  fs.renameSync(a.p('1.txt'), a.p('t')); fs.renameSync(a.p('2.txt'), a.p('1.txt')); fs.renameSync(a.p('t'), a.p('2.txt'));
+  fs.renameSync(a.p('P/Q'), a.p('R/Q')); b.write('P/Q/f.txt', 'editado'); b.write('P/Q/novo.txt', 'novo');
+  await settle(a, b);
+  const r = await equal(A, a, b);
+  assert.equal(r['1.txt'] + r['2.txt'], 'umdois'.slice(2) + 'um');
+  assert.equal(r['R/Q/f.txt'], 'editado'); assert.equal(r['R/Q/novo.txt'], 'novo');
+  // Cada um põe uma pasta dentro da outra.
+  fs.renameSync(a.p('P'), a.p('R/P')); fs.renameSync(b.p('R'), b.p('P/R')); await settle(a, b);
+  const z = Object.values(await equal(A, a, b)); for (const v of ['editado', 'novo', 'g']) assert.ok(z.includes(v), v);
+});
+
+test('Pasta sumida, disco vazio e erro de leitura nunca viram exclusão', async () => {
+  const A = 'c:sumiu', [a, b] = await pair(A);
+  for (let i = 0; i < 5; i++) a.write(`f${i}.txt`, 'c' + i); await settle(a, b);
+  const all = await remote(A);
+  fs.renameSync(a.dir, a.dir + '-x'); assert.equal(await a.sync(), 'missing');
+  fs.mkdirSync(a.dir); assert.equal(await a.sync(), 'missing', 'pasta vazia no lugar (HD trocado)');
+  a.restart(); assert.equal(await a.sync(), 'missing', 'depois de reabrir o app também');
+  assert.deepEqual(await remote(A), all);
+  fs.rmdirSync(a.dir); fs.renameSync(a.dir + '-x', a.dir); assert.equal(await a.sync(), 'ok');
+  const rd = fs.promises.readdir; fs.promises.readdir = async (p, o) => { if (String(p) === a.dir) throw Object.assign(new Error('leitura'), { code: 'EIO' }); return rd(p, o); };
+  try { assert.equal(await a.sync(), 'error'); } finally { fs.promises.readdir = rd; }
+  assert.deepEqual(await remote(A), all);
+  // Perdeu o controle local (state.json apagado ou estragado): reconhece pelo conteúdo.
+  fs.writeFileSync(a.p('.rework/state.json'), '{"v":1,"ba'); a.restart(); await settle(a, b);
+  assert.deepEqual(await equal(A, a, b), all);
+  fs.rmSync(a.p('.rework'), { recursive: true }); a.restart(); assert.equal(await a.sync(), 'missing');
+  await a.s.reset(); await settle(a); assert.deepEqual(await equal(A, a, b), all);
+});
+
+test('Exclusão em massa espera a pessoa decidir', async () => {
+  const A = 'c:massa', [a, b] = await pair(A);
+  for (let i = 0; i < 12; i++) a.write(`pasta/f${i}.txt`, 'c' + i); a.write('fica.txt', 'fica'); await settle(a, b);
+  const all = await remote(A);
+  fs.rmSync(a.p('pasta'), { recursive: true }); a.write('outra.txt', 'segue');
+  assert.equal(await a.sync(), 'hold'); assert.equal(a.s.snapshot().hold.count, 12);
+  assert.deepEqual(await remote(A), { ...all, 'outra.txt': 'segue' }, 'o resto continua sincronizando');
+  a.restart(); assert.equal(await a.sync(), 'hold', 'reabrir o app não libera');
+  a.s.answerHold(false); await settle(a, b); assert.equal(Object.keys(await equal(A, a, b)).length, 15, 'voltou tudo');
+  fs.rmSync(a.p('pasta'), { recursive: true }); assert.equal(await a.sync(), 'hold');
+  a.s.answerHold(true); await settle(a, b); assert.deepEqual(Object.keys(await equal(A, a, b)).sort(), ['fica.txt', 'outra.txt']);
+  // A permissão vale para aquela vez só.
+  for (let i = 0; i < 12; i++) a.write(`g${i}.txt`, 'd' + i); await settle(a, b);
+  for (let i = 0; i < 12; i++) fs.rmSync(a.p(`g${i}.txt`)); assert.equal(await a.sync(), 'hold');
+});
+
+test('Só ver: baixa, nada sobe, e o que a pessoa mexeu não se perde', async () => {
+  const A = 'c:ver', a = await pc('ana', A);
+  a.write('Entrega/doc.txt', 'v1'); await settle(a);
+  const id = (await api().json('GET', '/api/files/sync/tree?area=' + A)).items.find(i => i.name === 'Entrega').id;
+  await api().json('PUT', `/api/files/nodes/${id}/shares/caio`, { role: 'view' });
+  const c = await pc('caio:fl', 's:' + id); await c.sync();
+  assert.deepEqual(c.ls(), { 'doc.txt': 'v1' });
+  c.write('doc.txt', 'mexi'); c.write('meu.txt', 'meu'); a.write('Entrega/doc.txt', 'v2'); await settle(a, c);
+  assert.deepEqual(await remote(A), { 'Entrega/': '', 'Entrega/doc.txt': 'v2' });
+  assert.equal(c.read('doc.txt'), 'v2'); assert.ok(Object.values(c.ls()).includes('mexi'));
+  fs.rmSync(c.p('doc.txt')); await settle(c); assert.equal(c.read('doc.txt'), 'v2', 'excluído aqui volta');
+  // Pode editar; depois perde o acesso: os arquivos ficam no computador.
+  await api().json('PUT', `/api/files/nodes/${id}/shares/caio`, { role: 'edit' });
+  c.write('dele.txt', 'subiu'); await c.sync(); assert.equal((await remote(A))['Entrega/dele.txt'], 'subiu');
+  await api().json('DELETE', `/api/files/nodes/${id}/shares/caio`);
+  assert.equal(await c.sync(), 'gone'); assert.equal(c.read('doc.txt'), 'v2');
+});
+
+test('Queda no meio: envio e download continuam, e arquivo mudando não sobe misturado', async () => {
+  const A = 'c:queda', [a, b] = await pair(A), big = crypto.randomBytes(64 * 1024 * 5 + 9);
+  a.write('grande.bin', big);
+  let parts = 0; a.net.before = (u) => { if (/\/parts\//.test(u) && ++parts > 3) throw new Error('caiu'); };
+  assert.equal(await a.sync(), 'offline'); assert.equal(parts >= 3, true);
+  a.net.before = (u) => { if (/\/parts\//.test(u)) parts++; }; parts = 0; a.restart();
+  await settle(a); assert.equal(parts, 3, 'só as partes que faltavam');
+  const id = (await api().json('GET', '/api/files/sync/tree?area=' + A)).items[0];
+  fs.mkdirSync(b.p('.rework/tmp'), { recursive: true }); fs.writeFileSync(b.p('.rework/tmp/' + id.hash), big.subarray(0, 100000));
+  let range; b.net.before = (u, o) => { if (/content/.test(u)) range = o.headers.Range; };
+  await settle(b); assert.equal(range, 'bytes=100000-'); assert.ok(fs.readFileSync(b.p('grande.bin')).equals(big));
+  // Pedaço estragado: descarta e baixa de novo.
+  const big2 = crypto.randomBytes(64 * 1024 * 2); a.write('grande.bin', big2); b.net.before = null; await settle(a);
+  fs.writeFileSync(b.p('.rework/tmp/' + sha(big2)), 'lixo'); await settle(b); assert.ok(fs.readFileSync(b.p('grande.bin')).equals(big2));
+  // Muda durante o envio.
+  a.write('vivo.bin', crypto.randomBytes(64 * 1024 * 2)); let once = true;
+  a.net.before = (u) => { if (once && /\/parts\/0/.test(u)) { once = false; a.write('vivo.bin', Buffer.alloc(64 * 1024 * 2, 7)); } };
+  await settle(a, b); assert.ok(fs.readFileSync(b.p('vivo.bin')).equals(Buffer.alloc(64 * 1024 * 2, 7)));
+  const v = await pool.query(`SELECT count(*)::int AS n FROM file_versions v JOIN file_nodes f ON f.id = v.node_id WHERE f.name = 'vivo.bin'`); assert.equal(v.rows[0].n, 1);
+});
+
+test('Nome que o reWork não aceita avisa, e o resto sincroniza', async () => {
+  const A = 'c:nomes', [a, b] = await pair(A);
+  a.write(' espaço.txt', 'x'); a.write('bom.txt', 'y');
+  await api().json('POST', '/api/files/folders', { area: A, name: 'con' });
+  await settle(a, b); assert.deepEqual(b.ls(), { 'bom.txt': 'y' });
+  assert.equal(a.s.snapshot().issues.length, 2);
+  fs.renameSync(a.p(' espaço.txt'), a.p('espaço.txt')); await settle(a, b); assert.equal(b.read('espaço.txt'), 'x'); assert.equal(a.s.snapshot().issues.length, 1);
+});
+
+test('Gerenciador: escolhe, sincroniza sozinho nos dois sentidos, pausa, guarda a conta e para quando é desconectado', async () => {
+  const A = 'c:gerente', home = path.join(root, 'casa', 'reWork'), b = await pc('bia', A), avisos = [];
+  b.write('Campanha/um.txt', 'um'); b.write('solto.txt', 'solto'); await settle(b);
+  let status = null; const { Manager } = require('../desktop/lib/manager');
+  const make = () => new Manager({
+    configFile: path.join(root, 'casa', 'config.json'), home, pollMs: 200, engine: { settleMs: 0 }, seal: (s) => 'x' + s, open: (s) => s.slice(1), trash: async (f) => fs.rmSync(f, { recursive: true }),
+    fetchImpl: async (u, o) => {
+      if (status) return new Response('{"error":"fora"}', { status });
+      const p = new URL(u).pathname;
+      if (p === '/api/files/sync/me') return Response.json({ user: { id: 'ana', name: 'Ana' }, orgs: [{ id: 'org_a', name: 'WSI' }] });
+      if (p === '/api/files/sync/roots') return Response.json({ roots: [{ area: A, name: 'Gerente: Ltda', type: 'client', role: 'team' }] });
+      return fetch(u, { ...o, headers: { ...o.headers, 'x-who': 'ana' } });
+    }
+  });
+  let m = make(); m.on('notify', (t) => avisos.push(t));
+  const until = async (fn, what) => { for (let i = 0; i < 100; i++) { if (await fn()) return; await new Promise(r => setTimeout(r, 80)); } assert.fail('não aconteceu: ' + what + ' ' + JSON.stringify(m.state())); };
+  m.cfg.server = base; await m.start(); assert.equal(m.state().phase, 'signedout'); await m.signedIn('chave');
+  try {
+    const sub = (await m.folders('org_a', A)).find(x => x.name === 'Campanha');
+    await m.choose([{ org: 'org_a', area: sub.area, name: sub.name, parent: { area: A, name: 'Gerente: Ltda' } }]);
+    const one = path.join(home, 'Gerente Ltda', 'Campanha', 'um.txt'); await until(() => fs.existsSync(one), 'baixar só a pasta');
+    assert.ok(!fs.existsSync(path.join(home, 'Gerente Ltda', 'solto.txt')));
+    assert.ok(!JSON.stringify(JSON.parse(fs.readFileSync(path.join(root, 'casa', 'config.json'), 'utf8')).token).includes('"chave"'));
+    await m.choose([{ org: 'org_a', area: A, name: 'Gerente: Ltda' }]); // da pasta avulsa para o cliente inteiro
+    const dir = path.join(home, 'Gerente Ltda'); await until(() => fs.existsSync(path.join(dir, 'solto.txt')), 'o resto do cliente');
+    assert.equal(fs.readdirSync(path.join(dir, 'Campanha')).filter(x => x !== '.rework').join(), 'um.txt', 'reaproveita o que já tinha');
+    fs.writeFileSync(path.join(dir, 'daqui.txt'), 'subiu'); await until(async () => (await remote(A))['daqui.txt'] === 'subiu', 'subir sozinho');
+    b.write('de lá.txt', 'desceu'); await settle(b); await until(() => fs.existsSync(path.join(dir, 'de lá.txt')), 'descer sozinho');
+    await m.pause(true); b.write('na pausa.txt', 'x'); await settle(b); await new Promise(r => setTimeout(r, 600)); assert.ok(!fs.existsSync(path.join(dir, 'na pausa.txt')));
+    await m.pause(false); await until(() => fs.existsSync(path.join(dir, 'na pausa.txt')), 'continuar');
+    fs.writeFileSync(path.join(home, 'perdido.txt'), '?'); await until(() => m.state().loose.join() === 'perdido.txt', 'avisar do que está solto');
+    m.close(); m = make(); m.on('notify', (t) => avisos.push(t)); await m.start(); assert.equal(m.state().roots.length, 1);
+    status = 503; await until(() => m.state().phase === 'offline', 'sem conexão');
+    status = null; await until(() => m.online, 'voltar'); await until(() => m.state().roots[0].status === 'ok', 'ok');
+    const r = await m.choose([], { trash: true }); assert.deepEqual(r.kept, []); assert.ok(!fs.existsSync(dir)); assert.equal(Object.keys(await remote(A)).length, 6, 'no reWork nada muda');
+    await m.choose([{ org: 'org_a', area: A, name: 'Gerente: Ltda' }]); status = 401; await until(() => m.state().phase === 'signedout', 'desconectado pelo reWork'); assert.ok(avisos.includes('Este computador foi desconectado'));
+  } finally { m.close(); }
+});
+
+/* ── Sorteio ── */
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+async function chaos(seed, steps) {
+  const R = rng(seed), pick = (l) => l[Math.floor(R() * l.length)], A = 'c:sorteio' + seed, pcs = await pair(A, { holdMin: 1e9 });
+  for (const c of pcs) { c.s.holdCheck = async () => { c.s.hold = null; }; c.mine = new Set(); c.log = []; }
+  let k = 0; const NAMES = ['a', 'b', 'c', 'D', 'd'];
+  const act = (c) => {
+    const l = Object.keys(c.ls()), dirs = ['', ...l.filter(x => x.endsWith('/'))], fl = l.filter(x => !x.endsWith('/')), x = R();
+    // Sobrescrever ou excluir de propósito: aquele conteúdo deixa de ser esperado.
+    const here = c.ls(), forget = (p) => { for (const f of l) if (f.toLowerCase() === p || (p.endsWith('/') && f.toLowerCase().startsWith(p))) c.mine.delete(here[f]); };
+    const key = (p) => p.toLowerCase();
+    try {
+      if (x < 0.4) { const f = R() < 0.4 && fl.length ? pick(fl) : pick(dirs) + pick(NAMES) + '.txt', v = `s${seed}-${++k}`; if (fs.existsSync(c.p(f)) && fs.statSync(c.p(f)).isDirectory()) return; fs.writeFileSync(c.p(f), v); forget(key(f)); c.mine.add(v); c.log.push('write ' + f + ' ' + v); }
+      else if (x < 0.55) { const d = pick(dirs) + pick(NAMES); if (!fs.existsSync(c.p(d))) { fs.mkdirSync(c.p(d)); c.log.push('mkdir ' + d); } }
+      else if (x < 0.85 && l.length) { // renomear ou mover
+        const f = pick(l), dir = f.endsWith('/'), src = dir ? f.slice(0, -1) : f, to = pick(dirs) + pick(NAMES) + (dir ? '' : '.txt');
+        if (key(to + '/').startsWith(key(src + '/')) && key(to) !== key(src)) return;
+        if (fs.existsSync(c.p(to)) && key(to) !== key(src)) return;
+        fs.renameSync(c.p(src), c.p(to)); c.log.push(`move ${src} -> ${to}`);
+      } else if (l.length && x < 0.95) { const f = pick(l); fs.rmSync(c.p(f), { recursive: true }); forget(key(f)); c.log.push('rm ' + f); }
+    } catch (e) { if (!['EPERM', 'EACCES', 'EBUSY', 'ENOENT'].includes(e.code)) throw e; }
+  };
+  const wrote = new Set();
+  /* Depois de cada rodada: o que a pessoa escreveu e não apagou tem de existir
+     em algum lugar dela ou no servidor. */
+  const check = async () => {
+    const onServer = new Set((await pool.query('SELECT hash FROM file_versions')).rows.map(r => r.hash));
+    for (const c of pcs) { const here = new Set(Object.values(c.ls())); for (const v of c.mine) wrote.add(v), assert.ok(onServer.has(sha(v)) || here.has(v), `sumiu ${v} de ${path.basename(c.dir)}`); }
+  };
+  try {
+    for (let i = 0; i < steps; i++) {
+      for (const c of pcs) for (let j = Math.floor(R() * 4); j > 0; j--) act(c);
+      for (const c of pcs) {
+        const f = R();
+        if (f < 0.3) { let left = Math.floor(R() * 12), lost = R() < 0.5; const boom = () => { if (--left < 0) throw new Error('caiu'); }; c.net[lost ? 'after' : 'before'] = boom; } // a resposta também pode se perder
+        if (f > 0.9) c.restart(), c.s.holdCheck = async () => { c.s.hold = null; };
+      }
+      const run = (c) => (R() < 0.8 ? c.sync().then(s => c.log.push('— ' + s)) : null);
+      if (R() < 0.5) await Promise.all(pcs.map(run)); else for (const c of pcs) await run(c);
+      for (const c of pcs) { c.net.before = c.net.after = null; assert.notEqual(c.s.status, 'error', c.s.error?.stack); }
+      await check();
+    }
+    for (let i = 0; i < 3; i++) await settle(...pcs);
+    await equal(A, ...pcs); await check();
+    const have = new Set((await pool.query('SELECT hash FROM file_versions')).rows.map(r => r.hash));
+    for (const c of pcs) for (const v of c.mine) assert.ok(have.has(sha(v)), 'não chegou ao servidor: ' + v);
+  } catch (e) { console.log(`SYNC_SEED=${seed}`);
+    if (process.env.SYNC_SEED) for (const c of pcs) console.log(c.dir, c.s.status, c.log.join('\n  '), [...c.s.base].map(([id, b]) => [id.slice(0, 5), b.p?.slice(0, 5), b.n, c.s.R?.get(id)?.p?.slice(0, 5), c.s.R?.get(id)?.n, c.s.L?.get(id) && c.s.rel(c.s.L.get(id))].join(' | ')), c.s.snapshot().issues);
+    throw e;
+  }
+}
+test('Sorteio: ações e quedas ao acaso terminam iguais, sem perder nada', async () => {
+  if (process.env.SYNC_SEED) return chaos(Number(process.env.SYNC_SEED), 12);
+  const first = Number(process.env.SYNC_FIRST || 1), runs = Number(process.env.SYNC_RUNS || 8);
+  for (let i = 0; i < runs; i += 4) await Promise.all(Array.from({ length: Math.min(4, runs - i) }, (_, j) => chaos(first + i + j, 12)));
+});

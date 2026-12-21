@@ -89,7 +89,23 @@ const SCHEMA = `
   CREATE UNIQUE INDEX IF NOT EXISTS uq_file_shares_user ON file_shares (node_id, user_id) WHERE user_id IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS uq_file_shares_link ON file_shares (node_id) WHERE token IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS uq_file_shares_token ON file_shares (token) WHERE token IS NOT NULL;
-  CREATE INDEX IF NOT EXISTS idx_file_shares_person ON file_shares (org_id, user_id);`;
+  CREATE INDEX IF NOT EXISTS idx_file_shares_person ON file_shares (org_id, user_id);
+  -- Número que sobe a cada mudança na área (files-sync.js). O banco cuida disso
+  -- para nenhum caminho de escrita esquecer de avisar o app do computador.
+  CREATE TABLE IF NOT EXISTS file_revs (org_id TEXT NOT NULL, area TEXT NOT NULL, rev BIGINT NOT NULL, PRIMARY KEY (org_id, area));
+  CREATE OR REPLACE FUNCTION file_nodes_rev() RETURNS trigger LANGUAGE plpgsql AS $rev$ BEGIN
+    INSERT INTO file_revs (org_id, area, rev) SELECT DISTINCT org_id, area, 1 FROM changed ORDER BY org_id, area
+      ON CONFLICT (org_id, area) DO UPDATE SET rev = file_revs.rev + 1;
+    RETURN NULL;
+  END $rev$;
+  DROP TRIGGER IF EXISTS file_nodes_rev_ins ON file_nodes;
+  DROP TRIGGER IF EXISTS file_nodes_rev_old ON file_nodes;
+  DROP TRIGGER IF EXISTS file_nodes_rev_new ON file_nodes;
+  DROP TRIGGER IF EXISTS file_nodes_rev_del ON file_nodes;
+  CREATE TRIGGER file_nodes_rev_ins AFTER INSERT ON file_nodes REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION file_nodes_rev();
+  CREATE TRIGGER file_nodes_rev_old AFTER UPDATE ON file_nodes REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION file_nodes_rev();
+  CREATE TRIGGER file_nodes_rev_new AFTER UPDATE ON file_nodes REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION file_nodes_rev();
+  CREATE TRIGGER file_nodes_rev_del AFTER DELETE ON file_nodes REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION file_nodes_rev();`;
 
 // Nome como a pessoa escreveu, menos o que Windows e macOS não aceitam.
 function cleanName(raw) {
@@ -181,6 +197,7 @@ function createTree({ pool }) {
 
   /* Fim de um envio, dentro da mesma transação que registra o conteúdo. */
   async function commitFile(c, u, hash, size) {
+    if (u.sync) return commitSync(c, u, hash, size);
     let parentId = u.parent_id;
     const area = (parentId && (await pathOf(c, u.org_id, parentId))?.pop().area) || u.area; // a pasta pode ter ido para outro cliente
     await lockArea(c, u.org_id, area);
@@ -192,6 +209,28 @@ function createTree({ pool }) {
       const name = node ? await freeName(c, u.org_id, area, parentId, u.name) : u.name;
       node = await insertNode(c, { orgId: u.org_id, area, parentId, kind: 'file', name, userId: u.user_id });
     }
+    return addVersion(c, node, { hash, size, userId: u.user_id });
+  }
+  /* Envio do app do computador. u.sync: { baseId, baseHash, conflictName }.
+     Só vira versão nova se a daqui ainda for a que a pessoa tinha. Se outra
+     pessoa mudou antes, entra ao lado, com outro nome: nada é substituído. */
+  async function commitSync(c, u, hash, size) {
+    const s = u.sync;
+    const place = async () => {
+      const base = s.baseId ? (await pathOf(c, u.org_id, s.baseId))?.pop() : null;
+      if (base && base.kind === 'file') return { base, area: base.area, parentId: base.parent_id };
+      const dir = u.parent_id ? (await pathOf(c, u.org_id, u.parent_id))?.pop() : null;
+      return { base: null, area: dir ? dir.area : u.area, parentId: dir ? dir.id : null };
+    };
+    const { area } = await place();
+    await lockArea(c, u.org_id, area);
+    const at = await place(), { base } = at; // alguém pode ter movido enquanto esperava a vez
+    if (base && base.hash === hash) return base;
+    if (base && base.hash === s.baseHash) return addVersion(c, base, { hash, size, userId: u.user_id });
+    const twin = base || await sibling(c, u.org_id, at.area, at.parentId, u.name);
+    if (twin && twin.kind === 'file' && twin.hash === hash) return twin;
+    const name = twin ? await freeName(c, u.org_id, at.area, at.parentId, s.conflictName || u.name) : u.name;
+    const node = await insertNode(c, { orgId: u.org_id, area: at.area, parentId: at.parentId, kind: 'file', name, userId: u.user_id });
     return addVersion(c, node, { hash, size, userId: u.user_id });
   }
   async function addVersion(c, node, { hash, size, userId }) {
@@ -239,6 +278,27 @@ function createTree({ pool }) {
       SELECT id, kind, name AS path, hash, size, updated_at FROM file_nodes WHERE org_id = $1 AND parent_id = $2 AND deleted_at IS NULL
       UNION ALL SELECT k.id, k.kind, d.path || '/' || k.name, k.hash, k.size, k.updated_at FROM file_nodes k JOIN down d ON k.parent_id = d.id WHERE k.deleted_at IS NULL)
     SELECT * FROM down ORDER BY path LIMIT $3`, [orgId, id, limit]);
+
+  /* ── Sincronização (files-sync.js) ── */
+  const revs = async (orgId, areas) => new Map((await all(pool, 'SELECT area, rev FROM file_revs WHERE org_id = $1 AND area = ANY($2)', [orgId, areas])).map(r => [r.area, Number(r.rev)]));
+  const snapshot = (orgId, area, root) => all(pool, `WITH RECURSIVE alive AS (
+      SELECT * FROM file_nodes WHERE org_id = $1 AND area = $2 AND COALESCE(parent_id, '') = $3 AND deleted_at IS NULL
+      UNION ALL SELECT k.* FROM file_nodes k JOIN alive a ON k.parent_id = a.id WHERE k.deleted_at IS NULL)
+    SELECT id, parent_id, kind, name, hash, size, updated_at FROM alive`, [orgId, area, root || '']);
+  /* Exclui só se tudo ali dentro ainda for o que a pessoa tinha. seen: sha256
+     das linhas "id:hash", em ordem. */
+  async function trashSeen(node, userId, seen) {
+    return tx(async (c) => {
+      await lockArea(c, node.org_id, node.area);
+      const rows = await all(c, `WITH RECURSIVE down AS (
+          SELECT id, hash FROM file_nodes WHERE id = $1 AND deleted_at IS NULL
+          UNION ALL SELECT k.id, k.hash FROM file_nodes k JOIN down d ON k.parent_id = d.id WHERE k.deleted_at IS NULL)
+        SELECT id, hash FROM down`, [node.id]);
+      const now = crypto.createHash('sha256').update(rows.map(r => `${r.id}:${r.hash || ''}`).sort().join('\n')).digest('hex');
+      if (now !== seen) throw fail('CHANGED', 'Outra pessoa mexeu neste item. Nada foi excluído.');
+      await c.query('UPDATE file_nodes SET deleted_at = $2, deleted_by = $3 WHERE id = $1 AND deleted_at IS NULL', [node.id, Date.now(), userId]);
+    });
+  }
 
   /* ── Compartilhamento ── */
   const UP = `WITH RECURSIVE up AS (
@@ -336,10 +396,10 @@ function createTree({ pool }) {
      cascade só leva o que continuava na lixeira junto com a pasta. */
   const purgeTrash = async () => (await pool.query('DELETE FROM file_nodes WHERE deleted_at < $1', [Date.now() - TRASH_DAYS * 864e5])).rowCount;
   async function purgeOrg(orgId) {
-    for (const t of ['file_shares', 'file_versions', 'file_nodes', 'file_areas']) await pool.query(`DELETE FROM ${t} WHERE org_id = $1`, [orgId]);
+    for (const t of ['file_shares', 'file_versions', 'file_nodes', 'file_areas', 'file_revs']) await pool.query(`DELETE FROM ${t} WHERE org_id = $1`, [orgId]);
   }
 
-  return { init: () => pool.query(SCHEMA), tx, ensureArea, ensureFolders, createFolder, commitFile, getNode, list, listTrash, versions, version, folders, totals, search, inside, shareFor, sharesOf, sharedWith, sharePerson, unsharePerson, shareLink, unshareLink, byToken, foldersUnder, trail, change, copy, trash, restore, restoreVersion, purgeTrash, purgeOrg };
+  return { init: () => pool.query(SCHEMA), tx, ensureArea, ensureFolders, createFolder, commitFile, getNode, list, listTrash, versions, version, folders, totals, search, inside, shareFor, sharesOf, sharedWith, sharePerson, unsharePerson, shareLink, unshareLink, byToken, foldersUnder, trail, change, copy, revs, snapshot, trashSeen, trash, restore, restoreVersion, purgeTrash, purgeOrg };
 }
 
 /* ── Rotas ── */
@@ -406,9 +466,9 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
     if (scope.root) await check(req, await tree.getNode(req.org.id, parentId), 'edit');
     return { area: scope.area, parentId, userId: req.user.id };
   }
-  async function move(req, node, a, to, area) {
+  async function move(req, node, a, to, area, name) {
     notRoot(node, a);
-    return tree.change(node, await target(req, node, a, to, area));
+    return tree.change(node, { ...await target(req, node, a, to, area), name });
   }
   const readName = (raw) => { const name = cleanName(raw); if (!name) throw fail('BAD_NAME', 'Informe um nome válido.'); return name; };
 
@@ -448,8 +508,10 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
     const b = req.body || {};
     notRoot(node, a);
     const name = b.name === undefined ? undefined : readName(b.name);
-    if (b.parentId !== undefined) node = await move(req, node, a, b.parentId, b.area);
-    res.json(view(name === undefined ? node : await tree.change(node, { name, userId: req.user.id })));
+    // Lugar e nome mudam juntos: o nome antigo pode já existir no lugar novo.
+    if (b.parentId !== undefined) node = await move(req, node, a, b.parentId, b.area, name);
+    else if (name !== undefined) node = await tree.change(node, { name, userId: req.user.id });
+    res.json(view(node));
   }));
   app.delete('/api/files/nodes/:id', guard, withNode('edit', async (req, res, node, a) => { notRoot(node, a); await tree.trash(node, req.user.id); res.json({ deleted: true }); }));
   app.post('/api/files/nodes/:id/restore', guard, withNode('edit', async (req, res, node) => res.json(view(await tree.restore(node))), { trashed: true }));
@@ -671,7 +733,7 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
   app.get('/api/share/:token/nodes/:id/story', withLinkNode(story));
   app.get('/api/share/:token/nodes/:id/zip', withLinkNode(async (req, res, node) => sendZip(res, await zipItems(node.org_id, [node.id], () => true))));
 
-  return { scopeOf, folderOf };
+  return { scopeOf, folderOf, check, notRoot, within };
 }
 
 module.exports = { createTree, setupTreeRoutes, cleanName, AREA_RE };

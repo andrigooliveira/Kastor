@@ -35,3 +35,6 @@ public/js/app.min.js.map
 .Documentação/
 logs.log
 *.log
+
+# App do Windows: tem o próprio pacote e não faz parte do servidor
+desktop/

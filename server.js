@@ -728,10 +728,12 @@ function sessionMeta(req, via) {
 }
 /* Abre a sessão (cookie httpOnly) e devolve o token. A localização do IP
    chega depois (consulta externa), sem segurar o login. */
-function startSession(req, res, user, via) {
+function startSession(req, res, user, via, desktop) {
   const meta = sessionMeta(req, via);
+  // App do computador: guarda a própria chave, sem cookie, e só alcança o Arquivos.
+  if (desktop) Object.assign(meta, { scope: 'files', app: 'desktop', name: desktop.name });
   const token = auth.addToken(user.id, meta);
-  res.set('Set-Cookie', buildSessionCookie(token, { secure: isHttpsRequest(req) }));
+  if (!desktop) res.set('Set-Cookie', buildSessionCookie(token, { secure: isHttpsRequest(req) }));
   devices.locate(meta.ip).then(loc => { if (loc) auth.setSessionData(token, { loc }); }).catch(() => {});
   return token;
 }
@@ -1103,6 +1105,8 @@ function requireAuth(req, res, next) {
   const session = auth.sessionForToken(token);
   const user = session && allUsers().find(u => u.id === session.userId);
   if (!user) return res.status(401).json({ error: 'Não autenticado' });
+  // App do computador: a chave dele só abre o Arquivos.
+  if (session.data && session.data.scope === 'files' && !/^\/api\/(files(\/|$)|logout$)/.test(req.path)) return res.status(403).json({ error: 'Este acesso vale só para o Arquivos.', code: 'scope' });
   // Organização ativa: a pedida pela aba (X-Org-Id, que vem da URL
   // /<id-da-org>/…), se a pessoa tiver vínculo ativo nela; senão a da sessão;
   // senão a última usada; senão a mais antiga. O cabeçalho não mexe na sessão
@@ -1163,6 +1167,8 @@ const FREELANCER_ALLOWED_MUTATIONS = [
   { m: 'POST',   re: /^\/api\/logout$/ },
   { m: 'POST',   re: /^\/api\/orgs\/switch$/ },
   { m: 'POST',   re: /^\/api\/uploads$/ },
+  // Pastas compartilhadas para editar: o acesso é conferido item a item (files-tree.js).
+  ...['POST', 'PUT', 'PATCH', 'DELETE'].map(m => ({ m, re: /^\/api\/files\// })),
   { m: 'PUT',    re: /^\/api\/notifications(\/.*)?$/ },
   { m: 'POST',   re: /^\/api\/support\/tickets(\/[^/]+\/(messages|close))?$/ },
   { m: 'DELETE', re: /^\/api\/support\/tickets\/[^/]+$/ },
@@ -2011,7 +2017,7 @@ const jsonSm = express.json({ limit: '200kb' });
 // Log de request leve: método, rota, status e duração das chamadas /api. Pula o
 // SSE (/api/stream, conexão longa) e os health checks (ruído). Ajuda a debugar prod.
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api/') && req.path !== '/api/stream' && !req.path.startsWith('/api/health')) {
+  if (req.path.startsWith('/api/') && req.path !== '/api/stream' && req.path !== '/api/files/sync/revs' && !req.path.startsWith('/api/health')) {
     const start = Date.now();
     res.on('finish', () => console.log(`${req.method} ${req.path} → ${res.statusCode} ${Date.now() - start}ms`));
   }
@@ -2730,7 +2736,8 @@ app.post('/api/login/2fa', rateLimitTwoFa, (req, res) => {
   _twoFaTickets.delete(ticket);
   saveEntity('users', user); // passo do app / código de recuperação usado
   recordLoginIp(user, clientIp(req));
-  const token = startSession(req, res, user, rec.via || 'password');
+  const token = startSession(req, res, user, rec.via || 'password', rec.desktop);
+  if (rec.desktop) return res.json({ token });
   res.json({ token, user: publicUser(user, { self: true }), usedRecovery: ok === 'recovery' });
 });
 app.post('/api/login/2fa/resend', rateLimitTwoFa, async (req, res) => {
@@ -2769,6 +2776,7 @@ function publicSession(s, currentHash) {
     ip: d.ip ? devices.normIp(d.ip) : null,
     loc: d.loc || null,
     via: d.via || null,
+    app: d.app || null, name: d.name || null,
     createdAt: new Date(s.createdAt).toISOString(),
     lastSeenAt: new Date(s.lastSeenAt || s.createdAt).toISOString()
   };
@@ -2827,6 +2835,7 @@ const rateLimitQrApprove = makeRateLimit(new Map(), 20, 'tentativas', req => 'u:
 function qrDesktopPublic(rec) {
   return {
     ...devices.describe(rec.ua, rec.hints),
+    app: rec.desktop ? 'desktop' : null, name: rec.desktop ? rec.desktop.name : null,
     ip: devices.normIp(rec.ip), loc: rec.loc || null,
     createdAt: new Date(rec.createdAt).toISOString(), expiresAt: new Date(rec.exp).toISOString()
   };
@@ -2841,7 +2850,8 @@ app.post('/api/login/qr', rateLimitQrStart, async (req, res) => {
   const now = Date.now();
   const rec = {
     pollHash: totp.sha256('qrp:' + pollKey), createdAt: now, exp: now + QR_LOGIN_TTL_MS, status: 'pending', userId: null,
-    ip: clientIp(req), ua: String(req.headers['user-agent'] || '').slice(0, 200), hints, loc: null
+    ip: clientIp(req), ua: String(req.headers['user-agent'] || '').slice(0, 200), hints, loc: null,
+    desktop: b.app === 'desktop' ? { name: String(b.name || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 60) } : null
   };
   _qrLogins.set(token, rec);
   devices.locate(rec.ip).then(loc => { rec.loc = loc; }).catch(() => {});
@@ -2867,10 +2877,12 @@ app.post('/api/login/qr/poll', rateLimitQrPoll, async (req, res) => {
   if (twoFactorMethodOf(user) === 'totp') {
     const t = await startTwoFactorTicket(req, user, 'qr');
     if (t.error) return res.status(t.status || 500).json({ error: t.error });
+    if (rec.desktop) _twoFaTickets.get(t.ticket).desktop = rec.desktop;
     return res.json({ status: 'approved', twoFactor: t.public });
   }
   recordLoginIp(user, clientIp(req));
-  const sess = startSession(req, res, user, 'qr');
+  const sess = startSession(req, res, user, 'qr', rec.desktop);
+  if (rec.desktop) return res.json({ status: 'approved', token: sess });
   if (rec.hints && (rec.hints.model || rec.hints.platformVersion)) auth.setSessionData(sess, { hints: rec.hints });
   res.json({ status: 'approved', user: publicUser(user, { self: true }) });
 });
@@ -7505,7 +7517,7 @@ prototypesApi = require('./prototypes')(app, {
   tenancy, orgPlan, storageLimitError, fmtBytes, clientIp, appBaseUrl,
   sessionUser: (req) => {
     const s = auth.sessionForToken(parseCookies(req)[SESSION_COOKIE] || null);
-    return (s && allUsers().find(u => u.id === s.userId)) || null;
+    return (s && !(s.data && s.data.scope) && allUsers().find(u => u.id === s.userId)) || null;
   }
 });
 // reWork Arquivos (files.js) — desligado até alguém ligar a organização no
@@ -7556,6 +7568,12 @@ try {
       const c = (db.clients || []).find(x => x.id === id && notDeleted(x));
       return !!c && canAccessWs(user, c.workspaceId);
     },
+    // App do computador (files-sync.js)
+    areaName: (area) => ((area[0] === 'w' ? db.workspaces : db.clients) || []).find(x => x.id === area.slice(2))?.name || '',
+    syncInfo: (req) => ({
+      user: { id: req.user.id, name: req.user.name },
+      orgs: tenancy.activeMemberships(req.user.id).filter(m => orgs.has(m.orgId)).map(m => ({ id: m.orgId, name: (tenancy.orgById(m.orgId) || {}).name || '' }))
+    }),
     areaInfo: (user) => {
       const ws = wsIdsFor(user);
       return [...ws.map(id => 'w:' + id), ...(db.clients || []).filter(c => notDeleted(c) && ws.includes(c.workspaceId)).map(c => 'c:' + c.id)];

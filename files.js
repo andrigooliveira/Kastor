@@ -26,6 +26,7 @@ const path = require('path');
 const { createStorage, fail } = require('./files-storage');
 const { createThumbs } = require('./files-thumbs');
 const { createTree, setupTreeRoutes, cleanName } = require('./files-tree');
+const { setupSyncRoutes } = require('./files-sync');
 
 const MB = 1024 * 1024, GB = 1024 * MB;
 const PART_SIZE = 8 * MB;
@@ -65,6 +66,7 @@ const SCHEMA = `
   ALTER TABLE file_uploads ADD COLUMN IF NOT EXISTS area TEXT;
   ALTER TABLE file_uploads ADD COLUMN IF NOT EXISTS parent_id TEXT;
   ALTER TABLE file_uploads ADD COLUMN IF NOT EXISTS node_id TEXT;
+  ALTER TABLE file_uploads ADD COLUMN IF NOT EXISTS sync JSONB; -- envio do app do computador
   CREATE INDEX IF NOT EXISTS idx_file_uploads_org ON file_uploads (org_id, status);
   CREATE TABLE IF NOT EXISTS file_upload_parts (
     upload_id TEXT    NOT NULL REFERENCES file_uploads(id) ON DELETE CASCADE,
@@ -100,15 +102,15 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
   }
   async function hasRoom(bytes) { return (await storage.freeBytes()) - (await pendingBytes()) - bytes >= minFreeBytes; }
 
-  async function startUpload({ orgId, userId, name, size, area = null, parentId = null }) {
+  async function startUpload({ orgId, userId, name, size, area = null, parentId = null, sync = null }) {
     const [open] = await q(`SELECT COUNT(*) AS n FROM file_uploads WHERE org_id = $1 AND user_id = $2 AND status <> 'done'`, [orgId, userId]);
     if (Number(open.n) >= MAX_OPEN_UPLOADS) throw fail('TOO_MANY', 'Há envios demais em andamento. Conclua ou cancele alguns.');
     if (!(await hasRoom(size))) throw fail('DISK_FULL', 'O servidor está sem espaço para este arquivo.');
     const id = crypto.randomBytes(16).toString('hex'), now = Date.now();
     await storage.createTmp(orgId, id, size);
     try {
-      await q(`INSERT INTO file_uploads (id, org_id, user_id, name, size, part_size, created_at, updated_at, area, parent_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9)`,
-        [id, orgId, userId, name, size, partSize, now, area, parentId]);
+      await q(`INSERT INTO file_uploads (id, org_id, user_id, name, size, part_size, created_at, updated_at, area, parent_id, sync) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10)`,
+        [id, orgId, userId, name, size, partSize, now, area, parentId, sync]);
     } catch (e) { await storage.removeTmp(orgId, id); throw e; }
     return getUpload({ orgId, userId, id });
   }
@@ -163,6 +165,8 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
     let hash = u.hash;
     if ((await storage.tmpSize(u.org_id, u.id)) !== null) {
       hash = await storage.hashFile(tmp);
+      // O arquivo mudou no computador durante o envio: descarta em vez de guardar uma mistura.
+      if (u.sync && u.sync.hash !== hash) throw fail('MISMATCH', 'O arquivo mudou durante o envio.');
       await q('UPDATE file_uploads SET hash = $2 WHERE id = $1', [u.id, hash]);
     }
     const done = await tree.tx(async (c) => {
@@ -377,7 +381,7 @@ function setupFiles(app, deps) {
   const thumbs = files.thumbs = createThumbs({ storage: files.storage, imageThumb: deps.makeThumb, findSoffice: deps.findSoffice, log: deps.log });
 
   const enabled = (req, res, next) => (orgs.has(req.org && req.org.id) ? next() : res.status(404).json({ error: 'Não encontrado' }));
-  const STATUS = { NO_EDIT: 403, BAD_ID: 404, NO_FOLDER: 404, MISSING: 404, BAD_NAME: 400, BAD_MOVE: 400, EXISTS: 409, PART_RANGE: 400, PART_SIZE: 400, PART_HASH: 400, TOO_MANY: 429, CLOSED: 409, INCOMPLETE: 409, LOST: 410, DISK_FULL: 507 };
+  const STATUS = { NO_EDIT: 403, BAD_ID: 404, NO_FOLDER: 404, MISSING: 404, BAD_NAME: 400, BAD_MOVE: 400, EXISTS: 409, PART_RANGE: 400, PART_SIZE: 400, PART_HASH: 400, TOO_MANY: 429, CLOSED: 409, INCOMPLETE: 409, CHANGED: 409, MISMATCH: 409, LOST: 410, DISK_FULL: 507 };
   const route = (fn) => async (req, res) => {
     try { await fn(req, res); } catch (e) {
       if (res.headersSent || res.destroyed) return;
@@ -391,7 +395,8 @@ function setupFiles(app, deps) {
   app.use('/api/share', (req, res, next) => (orgs.size ? next() : res.status(404).json({ error: 'Não encontrado' })));
   // Quem pode o quê é conferido item a item em files-tree.js; freelancer só entra no que foi compartilhado com ele.
   const guard = [requireAuth, enabled];
-  const { scopeOf, folderOf } = setupTreeRoutes(app, { ...deps, tree: files.tree, files, guard, route });
+  const access = setupTreeRoutes(app, { ...deps, tree: files.tree, files, guard, route }), { scopeOf, folderOf, check } = access;
+  setupSyncRoutes(app, { ...deps, ...access, tree: files.tree, guard, route });
   const withUpload = (fn) => route(async (req, res) => {
     const u = await files.getUpload({ orgId: req.org.id, userId: req.user.id, id: String(req.params.id) });
     if (!u) return res.status(404).json({ error: 'Este envio não existe mais. Comece de novo.', code: 'gone' });
@@ -411,13 +416,21 @@ function setupFiles(app, deps) {
     if (!name) return res.status(400).json({ error: 'Informe o nome do arquivo.' });
     const scope = await scopeOf(req, b.area, 'edit'), { area } = scope;
     if (!Number.isSafeInteger(size) || size < 0) return res.status(400).json({ error: 'Tamanho inválido.' });
+    let sync = null;
+    if (b.sync) { // app do computador: ver commitSync em files-tree.js
+      const s = b.sync, sha = (v) => (/^[a-f0-9]{64}$/.test(String(v || '')) ? String(v) : null);
+      if (!sha(s.hash)) return res.status(400).json({ error: 'sync.hash inválido.' });
+      const base = s.baseId ? await files.tree.getNode(req.org.id, s.baseId) : null;
+      if (base) await check(req, base, 'edit');
+      sync = { hash: sha(s.hash), baseId: base && base.id, baseHash: sha(s.baseHash), conflictName: cleanName(s.conflictName) || null };
+    }
     if (size > FILE_MAX) return res.status(413).json({ error: 'O limite por arquivo é de 50 GB.', code: 'file_limit' });
     if (!files.target && !noBackupOk(req.org.id)) return res.status(503).json({ error: 'A cópia de segurança ainda não foi configurada.', code: 'no_backup' });
     const full = storageLimitError(req.org, (await files.pendingBytes(req.org.id)) + size);
     if (full) return res.status(507).json({ error: full, code: 'storage_limit' });
     const orgId = req.org.id, userId = req.user.id;
     const parentId = await files.tree.ensureFolders({ orgId, area, parentId: await folderOf(req, scope, b.parentId), names: folders, userId });
-    res.status(201).json(await view(await files.startUpload({ orgId, userId, name, size, area, parentId })));
+    res.status(201).json(await view(await files.startUpload({ orgId, userId, name, size, area, parentId, sync })));
   }));
   app.get('/api/files/uploads/:id', guard, withUpload(async (req, res, u) => res.json(await view(u))));
   app.put('/api/files/uploads/:id/parts/:n', guard, withUpload(async (req, res, u) => {
