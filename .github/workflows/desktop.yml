@@ -1,15 +1,18 @@
 # ────────────────────────────────────────────────────────────────
 # reWork para Windows e Mac — gera os instaladores e publica como release.
 #
-# Dispara quando a versão em desktop/package.json muda na main (ou à mão).
+# Dispara quando a versão em desktop/package.json muda na main (ou à mão). A de
+# desktop-tauri/app/Cargo.toml tem que ser a mesma.
+# Windows: desktop-tauri (Tauri). Mac: desktop (Electron).
 # Cada versão vira a release "desktop-v<versão>" (a mais recente fica "Latest"):
 #   reWork-Instalador.exe            nome fixo: o botão "Baixar app" em /files
 #   reWork-Mac.dmg                   aponta para a release mais recente com
 #                                    estes nomes
 #   reWork-Instalador-<versão>.exe   os mesmos, com a versão no nome
 #   reWork-Mac-<versão>.dmg
-#   latest.yml + .blockmap           o app do Windows lê daqui para se
-#                                    atualizar sozinho (electron-updater)
+#   latest.yml                       o app do Windows lê daqui para se
+#                                    atualizar sozinho (o antigo, em Electron,
+#                                    também: é assim que ele vira o novo)
 # Se a release da versão já existe, não faz nada (suba a versão para publicar).
 # ────────────────────────────────────────────────────────────────
 name: Desktop
@@ -44,33 +47,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # O app do Windows é o de desktop-tauri (Rust), com a interface de desktop/ui.
   windows:
     needs: version
     if: needs.version.outputs.exists != '1'
     runs-on: windows-latest
+    env:
+      V: ${{ needs.version.outputs.version }}
     defaults:
       run:
-        working-directory: desktop
+        working-directory: desktop-tauri/app
         shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
+      - name: Conferir a versão
+        run: grep -qx "version = \"$V\"" Cargo.toml || { echo "::error::desktop-tauri/app/Cargo.toml não está na $V"; exit 1; }
       - name: Gerar o instalador
         run: |
-          npm ci
-          npx electron-builder --win nsis --x64 --publish never
-          cp "dist/reWork-Instalador-${{ needs.version.outputs.version }}.exe" dist/reWork-Instalador.exe
+          rustup update stable --no-self-update
+          cargo test --release --locked -p rework-core --lib
+          npx --yes @tauri-apps/cli@2.13.1 build --bundles nsis -- --locked
+          mkdir -p dist
+          cp "../target/release/bundle/nsis/reWork_${V}_x64-setup.exe" "dist/reWork-Instalador-$V.exe"
+          cp "dist/reWork-Instalador-$V.exe" dist/reWork-Instalador.exe
+          node instalador/latest.js "dist/reWork-Instalador-$V.exe" "$V"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: |
-            desktop/dist/*.exe
-            desktop/dist/*.blockmap
-            desktop/dist/latest.yml
+          path: desktop-tauri/app/dist/*
 
   mac:
     needs: version

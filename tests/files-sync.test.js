@@ -302,7 +302,7 @@ test('Gerenciador: escolhe, sincroniza sozinho nos dois sentidos, pausa, guarda 
   } finally { await m.close(); }
 });
 
-test('Troca de app: o motor em Rust continua a pasta do Electron, e o contrário', { skip: (!rust || nuvem) && 'só com SYNC_ENGINE=rust' }, async () => {
+test('Troca de app: o motor em Rust continua a pasta do Electron, e o contrário', { skip: !rust && 'só com SYNC_ENGINE' }, async () => {
   const A = 'c:troca-app', a = await pc('ana', A), novo = a.s;
   const velho = new SyncRoot({ area: A, dir: a.dir, who: 'ana', settleMs: 0, api: api(), trash: async (f) => fs.renameSync(f, path.join(a.bin, path.basename(f))) });
   a.write('Peças/ção.psd', 'v1'); a.write('b.txt', 'b'); assert.equal(await velho.sync(), 'ok');

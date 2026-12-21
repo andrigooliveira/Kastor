@@ -42,6 +42,37 @@ pub fn unseal(s: &str) -> io::Result<String> {
     String::from_utf8(vault(&STANDARD.decode(s).map_err(io::Error::other)?, false)?).map_err(io::Error::other)
 }
 
+/// Primeira abertura no lugar do app em Electron: herda a conta, a pasta e as
+/// escolhas dele. O cofre de lá é o do Chromium: a chave fica em "Local State",
+/// fechada pelo mesmo DPAPI. Sem conseguir abrir, a pessoa só entra de novo.
+pub fn adopt(old: &Path, new: &Path) -> io::Result<bool> {
+    let (from, to) = (old.join("config.json"), new.join("config.json"));
+    if to.exists() || !from.exists() {
+        return Ok(false);
+    }
+    let mut c: serde_json::Value = serde_json::from_slice(&std::fs::read(&from)?)?;
+    let token = c["token"].as_str().and_then(|t| chromium(old, t).ok()).and_then(|t| seal(&t).ok());
+    c["token"] = token.into();
+    let _ = std::fs::copy(old.join("historico.json"), new.join("historico.json"));
+    rework_core::disk::write_swap(&to, &serde_json::to_vec_pretty(&c)?)?;
+    // Fica um registro, sem o acesso, para não herdar de novo o que já é velho.
+    c["token"] = serde_json::Value::Null;
+    std::fs::write(old.join("config.antigo.json"), serde_json::to_vec_pretty(&c)?)?;
+    std::fs::remove_file(from)?;
+    Ok(true)
+}
+fn chromium(dir: &Path, sealed: &str) -> io::Result<String> {
+    use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+    let no = || io::Error::other("cofre antigo em formato inesperado");
+    let st: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("Local State"))?)?;
+    let key = STANDARD.decode(st["os_crypt"]["encrypted_key"].as_str().ok_or_else(no)?).map_err(io::Error::other)?;
+    let key = vault(key.strip_prefix(b"DPAPI").ok_or_else(no)?, false)?;
+    let b = STANDARD.decode(sealed).map_err(io::Error::other)?;
+    let b = b.strip_prefix(b"v10").filter(|b| b.len() > 12).ok_or_else(no)?;
+    let out = Aes256Gcm::new_from_slice(&key).map_err(|_| no())?.decrypt(Nonce::from_slice(&b[..12]), &b[12..]).map_err(|_| no())?;
+    String::from_utf8(out).map_err(io::Error::other)
+}
+
 /* ── A pasta no Explorer ── */
 fn sid() -> io::Result<String> {
     // SAFETY: buffer alinhado e com folga para o maior SID; tudo é devolvido.

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "reWork Beta",
-  "mainBinaryName": "reWork Beta",
-  "identifier": "br.rework.desktop.beta",
+  "productName": "reWork",
+  "mainBinaryName": "reWork",
+  "identifier": "br.rework.desktop",
   "build": {
     "frontendDist": "../../desktop/ui"
   },
@@ -28,7 +28,7 @@
           "PortugueseBR"
         ],
         "installerIcon": "../../desktop/assets/app.ico",
-        "installerHooks": "instalador.nsh"
+        "installerHooks": "instalador/ganchos.nsh"
       }
     }
   }

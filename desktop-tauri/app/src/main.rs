@@ -5,6 +5,7 @@
 mod win;
 
 use rework_core::manager::{Host, Manager, Setup};
+use rework_core::updates::{self, Ready};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -17,10 +18,9 @@ use tauri::menu::{CheckMenuItem, ContextMenu, Menu, MenuItem, PredefinedMenuItem
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
-/// Enquanto o app em Electron é o oficial, este convive com ele: nome, pasta,
-/// dados e registro próprios. Os mesmos valores estão em tauri.conf.json.
-pub const NAME: &str = "reWork Beta";
-pub const ID: &str = "br.rework.desktop.beta";
+/// Os mesmos valores estão em tauri.conf.json.
+pub const NAME: &str = "reWork";
+pub const ID: &str = "br.rework.desktop";
 const FROM_EXPLORER: [&str; 4] = ["--offline", "--online", "--link", "--web"];
 fn name(test: bool) -> &'static str {
     if test { "reWork (teste)" } else { NAME }
@@ -46,6 +46,8 @@ struct App {
     icons: Mutex<HashMap<String, Option<String>>>,
     /// Arquivo do menu dos três pontinhos que está aberto: (chave, arquivo).
     menu_for: Mutex<Option<(String, String)>>,
+    /// Versão nova, já baixada e conferida.
+    update: Mutex<Option<Ready>>,
 }
 impl App {
     fn m(&self) -> &Arc<Manager> {
@@ -82,7 +84,7 @@ impl App {
     fn view(&self, mut s: Value) -> Value {
         s["version"] = env!("CARGO_PKG_VERSION").into();
         s["os"] = if cfg!(target_os = "macos") { "mac" } else { "win" }.into();
-        s["update"] = Value::Null;
+        s["update"] = lock(&self.update).as_ref().map_or(Value::Null, |u| json!({ "version": u.version, "ready": true }));
         s["auto"] = if self.test { Value::Null } else { auto().into() };
         s
     }
@@ -153,10 +155,59 @@ impl App {
             _ => String::new(),
         }
     }
-    fn quit(&self) {
+    /// Instala a versão baixada. O instalador troca o programa e, com `back`, abre de novo.
+    fn install(&self, back: Option<&str>) -> bool {
+        let Some(u) = lock(&self.update).take() else { return false };
+        // Uma tentativa sozinha por versão: se não der certo, só pelo botão.
+        let _ = fs::write(self.data.join("atualizou.txt"), &u.version);
+        self.log(&format!("atualização: instalando {}", u.version));
+        let mut c = std::process::Command::new(&u.installer);
+        c.args(["/S", "/UPDATE"]);
+        if let Some(args) = back.filter(|_| !self.test) {
+            c.arg("/R");
+            if !args.is_empty() {
+                c.args(["/ARGS", args]);
+            }
+        }
+        c.spawn().map_err(|e| self.log(&format!("atualização: {e}"))).is_ok()
+    }
+    /// Olha na abertura e a cada 4 horas. Baixa sozinho; entra ao reiniciar.
+    fn updates(&self, quiet: bool) {
+        let feed = if self.test { std::env::var("REWORK_FEED").unwrap_or_default() } else { updates::FEED.into() };
+        if feed.is_empty() || (cfg!(debug_assertions) && !self.test) || !cfg!(windows) {
+            return;
+        }
+        let mut quiet = quiet;
+        std::thread::sleep(Duration::from_secs(if self.test { 1 } else { 10 }));
+        loop {
+            match updates::check(&feed, env!("CARGO_PKG_VERSION"), &self.data.join("atualizacao")) {
+                Ok(Some(u)) => {
+                    let v = u.version.clone();
+                    let known = lock(&self.update).replace(u).is_some_and(|x| x.version == v);
+                    let tried = fs::read_to_string(self.data.join("atualizou.txt")).is_ok_and(|t| t.trim() == v);
+                    if quiet && !tried {
+                        // Acabou de ligar o computador e ninguém abriu a janela: entra já.
+                        return self.quit_with(Some("--oculto"));
+                    }
+                    if !known {
+                        self.m().notify("Atualização do reWork pronta", &format!("A versão {v} entra quando você reiniciar o app (ou na próxima vez que ligar o computador)."));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => self.log(&format!("atualização: {e}")),
+            }
+            quiet = false;
+            std::thread::sleep(Duration::from_secs(4 * 3600));
+        }
+    }
+    fn quit_with(&self, back: Option<&str>) {
         self.m().close();
+        self.install(back);
         *lock(&self.tray) = None;
         self.handle.exit(0);
+    }
+    fn quit(&self) {
+        self.quit_with(None);
     }
     /// Botão direito no Explorer: ver `win::menu`.
     fn from_explorer(&self, args: &[String]) -> bool {
@@ -467,6 +518,12 @@ fn act_now(a: &Arc<App>, name: &str, arg: &Value) -> rework_core::api::Res<Value
             m.changed();
             Ok(json!(auto()))
         }
+        "update" => {
+            if lock(&a.update).is_some() {
+                a.quit_with(Some(""));
+            }
+            nothing
+        }
         "openLog" => {
             a.reveal(&a.data.join("log.txt"));
             nothing
@@ -579,12 +636,30 @@ fn main() {
             let h = t.handle().clone();
             let data = test.as_ref().map_or_else(|| h.path().app_data_dir(), |d| Ok(d.join("dados")))?;
             fs::create_dir_all(&data)?;
+            #[cfg(windows)]
+            let (first, inherited) = {
+                let first = !data.join("config.json").exists();
+                let old = if test.is_some() { std::env::var_os("REWORK_ANTIGO").map(PathBuf::from) } else { std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("reWork")) };
+                (first, old.map(|o| win::adopt(&o, &data)))
+            };
             let home = test.as_ref().map_or_else(|| h.path().home_dir(), |d| Ok(d.clone()))?.join(if test.is_some() { "reWork" } else { NAME });
-            let a = Arc::new(App { handle: h.clone(), m: OnceLock::new(), data: data.clone(), test: test.is_some(), tray: Mutex::default(), painted: Mutex::default(), icons: Mutex::default(), menu_for: Mutex::default() });
+            let a = Arc::new(App { handle: h.clone(), m: OnceLock::new(), data: data.clone(), test: test.is_some(), tray: Mutex::default(), painted: Mutex::default(), icons: Mutex::default(), menu_for: Mutex::default(), update: Mutex::default() });
             let agent = format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) reWork-Desktop/{}", env!("CARGO_PKG_VERSION"));
             let m = Manager::new(Setup { config: data.join("config.json"), home, agent, poll: Duration::from_secs(15), settle_ms: 2000 }, Arc::new(Shell(a.clone())));
             let _ = a.m.set(m.clone());
             h.manage(a.clone());
+            #[cfg(windows)]
+            {
+                match inherited {
+                    Some(Ok(true)) => a.log("herdou a conta e as pastas do app anterior"),
+                    Some(Err(e)) => a.log(&format!("app anterior: {e}")),
+                    _ => {}
+                }
+                // Quem desligou o início automático no app anterior continua sem ele (instalador.nsh).
+                if first && !a.test && !cfg!(debug_assertions) && !data.join("sem-inicio").exists() {
+                    let _ = win::set_auto(true);
+                }
+            }
 
             let quiet = args.iter().any(|a| a == "--oculto" || FROM_EXPLORER.contains(&a.as_str()));
             WebviewWindowBuilder::new(&h, "main", WebviewUrl::App("index.html".into()))
@@ -608,6 +683,7 @@ fn main() {
             std::thread::spawn(move || {
                 m.start();
                 a.from_explorer(&args);
+                a.updates(args.iter().any(|x| x == "--oculto"));
             });
             Ok(())
         })

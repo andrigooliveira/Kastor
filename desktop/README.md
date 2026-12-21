@@ -1,4 +1,6 @@
-# reWork para Windows
+# reWork para computador
+
+O app do Windows é o de `../desktop-tauri` (Tauri, sob demanda), que usa a interface `ui/` e os ícones `assets/` daqui. Este, em Electron, segue valendo para o Mac. Para publicar: a mesma versão em `package.json` (e no lock) e em `../desktop-tauri/app/Cargo.toml` (e no lock), e push na main.
 
 Sincroniza o reWork Arquivos com a pasta `reWork` do computador. Não faz parte do servidor: tem o próprio `package.json` e fica fora da imagem Docker.
 
