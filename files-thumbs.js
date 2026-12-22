@@ -16,6 +16,7 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
 
 const MB = 1024 * 1024;
 const set = (s) => new Set(s.split(' '));
@@ -38,11 +39,27 @@ function kindOf(name, size) {
   return kind && Number(size) > 0 && Number(size) <= KINDS[kind].max ? { kind, ext } : null;
 }
 
+/* Estes programas abrem arquivos que qualquer pessoa enviou: não recebem as
+   senhas e chaves que o servidor tem no ambiente. */
+const ENV_OK = /^(PATH|PATHEXT|HOME|LANG|LANGUAGE|LC_\w+|TZ|TMPDIR|TEMP|TMP|LD_LIBRARY_PATH|FONTCONFIG_\w+|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES.*)$/i;
+const cleanEnv = (more) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_OK.test(k))), ...more });
+/* Perfil do LibreOffice: documento não busca nada fora dele mesmo (outro arquivo
+   do servidor, endereço da rede interna) nem roda macro. */
+const OFFICE_PROFILE = `<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${[
+    ['org.openoffice.Office.Common/Security/Scripting', 'BlockUntrustedRefererLinks', 'true'],
+    ['org.openoffice.Office.Common/Security/Scripting', 'DisableActiveContent', 'true'],
+    ['org.openoffice.Office.Common/Security/Scripting', 'DisableMacrosExecution', 'true'],
+    ['org.openoffice.Office.Common/Security/Scripting', 'MacroSecurityLevel', '3'],
+    ['org.openoffice.Office.Writer/Content/Update', 'Link', '2'],
+    ['org.openoffice.Office.Calc/Content/Update', 'Link', '2']
+  ].map(([p, n, v]) => `<item oor:path="/${p}"><prop oor:name="${n}" oor:op="fuse"><value>${v}</value></prop></item>`).join('')}</oor:items>`;
+
 /* Programa externo com tempo limite; no Linux, encerra também os filhos dele. */
 function run(cmd, args, { timeout = 60000, ...opts } = {}) {
   return new Promise((resolve, reject) => {
     const group = process.platform !== 'win32';
-    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: group, ...opts });
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: group, env: cleanEnv(), ...opts });
     let out = '', err = '';
     const timer = setTimeout(() => { err = 'tempo esgotado'; try { group ? process.kill(-p.pid, 'SIGKILL') : p.kill('SIGKILL'); } catch {} }, timeout);
     p.stdout.on('data', d => { if (out.length < MB) out += d; });
@@ -99,8 +116,10 @@ function createThumbs({ storage, imageThumb, findSoffice = () => 'soffice', ffmp
       // O LibreOffice decide pelo nome, e o conteúdo guardado não tem extensão.
       const doc = path.join(dir, 'doc.' + ext), out = path.join(dir, 'pdf');
       await fsp.copyFile(src, doc);
-      const [cmd, ...pre] = [].concat(findSoffice());
-      await run(cmd, [...pre, '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', out, doc], { timeout: 90000, env: { ...process.env, HOME: dir, TMPDIR: dir } });
+      const [cmd, ...pre] = [].concat(findSoffice()), profile = path.join(dir, 'perfil');
+      await fsp.mkdir(path.join(profile, 'user'), { recursive: true });
+      await fsp.writeFile(path.join(profile, 'user', 'registrymodifications.xcu'), OFFICE_PROFILE);
+      await run(cmd, [...pre, '-env:UserInstallation=' + pathToFileURL(profile).href, '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', out, doc], { timeout: 90000, env: cleanEnv({ HOME: dir, TMPDIR: dir }) });
       return pdfPage(path.join(out, 'doc.pdf'), path.join(dir, 'pagina.png'));
     },
     async text(src) {

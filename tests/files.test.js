@@ -40,7 +40,7 @@ async function boot(extra = {}) {
   app.use(express.json());
   api = setupFiles(app, {
     pool, dir, target: dirTarget(copyDir), minFreeBytes: 0, partSize: PART, log: quiet, orgs: new Set(['org_a', 'org_b']),
-    requireAuth: (req, res, next) => { const [org, id, fl] = String(req.get('x-who') || 'org_a:u1').split(':'); req.org = { id: org }; req.user = { id, isFreelancer: !!fl }; next(); },
+    requireAuth: (req, res, next) => { const [org, id, fl, app] = String(req.get('x-who') || 'org_a:u1').split(':'); req.org = { id: org }; req.user = { id, isFreelancer: !!fl }; req.desktop = !!app; next(); },
     blockFreelancer: (req, res, next) => (req.user.isFreelancer ? res.status(403).json({}) : next()),
     storageLimitError: () => limit.error, orgActive: (id) => id !== off.org, onShare: (userId, node, by) => avisos.push([userId, node.name, by.id]),
     orgPeople: () => [{ id: 'u1' }, { id: 'u2' }, { id: 'u3', isFreelancer: true }],
@@ -617,6 +617,86 @@ test('Compartilhar com pessoas: ver, editar, limites e fim do acesso', async () 
   await call('DELETE', url(pai.id));
   assert.equal(await get(url(f2) + '/content', FL), 404, 'pasta na lixeira some para quem recebeu');
   assert.equal((await call('GET', '/api/files/areas', null, FL)).body.shared.length, 0);
+});
+
+test('Compartilhar: ver na pasta de fora e editar na de dentro não dá poder sobre a própria pasta de dentro', async () => {
+  const mk = async (name, parentId) => (await call('POST', '/api/files/folders', { area: 'c:c1', name, parentId })).body;
+  const fora = await mk('Só ver'), dentro = await mk('Editar', fora.id), U2 = 'org_a:u2', url = (id) => '/api/files/nodes/' + id;
+  await call('PUT', url(fora.id) + '/shares/u2', { role: 'view' }); await call('PUT', url(dentro.id) + '/shares/u2', { role: 'edit' });
+  assert.equal((await call('PATCH', url(dentro.id), { name: 'Minha' }, U2)).status, 403);
+  assert.equal((await call('DELETE', url(dentro.id), null, U2)).status, 403);
+  assert.equal((await call('DELETE', '/api/files/sync/nodes/' + dentro.id + '?seen=x', null, U2)).status, 403);
+  assert.equal((await call('POST', '/api/files/batch', { action: 'trash', ids: [dentro.id] }, U2)).body.done.length, 0);
+  const sub = (await call('POST', '/api/files/folders', { area: 's:' + dentro.id, name: 'Nova' }, U2)).body;
+  assert.equal((await call('PATCH', url(sub.id), { name: 'Outra' }, U2)).status, 200, 'o que há dentro, sim');
+});
+
+test('Envio: quem perde o acesso no meio não conclui, nem cai fora da pasta compartilhada', async () => {
+  const mk = async (name) => (await call('POST', '/api/files/folders', { area: 'c:c1', name })).body;
+  const U2 = 'org_a:u2', url = (id) => '/api/files/nodes/' + id, data = crypto.randomBytes(33);
+  const start = async (id, x) => {
+    const u = (await call('POST', '/api/files/uploads', { name: 'tarde.bin', size: data.length, area: 's:' + id, ...x }, U2)).body;
+    assert.equal((await part(u.id, 0, data, {}, U2)).status, 200);
+    return u.id;
+  };
+  const end = async (id) => (await call('POST', `/api/files/uploads/${id}/finish`, {}, U2)).status;
+  const a = await mk('Perde'), b = await mk('Some'), c = await mk('Vira leitura');
+  for (const f of [a, b, c]) await call('PUT', url(f.id) + '/shares/u2', { role: 'edit' });
+  const alvo = (await send(Buffer.from('v1'), 'alvo.bin', undefined, { area: 'c:c1', parentId: a.id })).body.nodeId;
+  const ua = await start(a.id), ub = await start(b.id), uc = await start(c.id);
+  const us = await start(a.id, { sync: { hash: sha(data), baseId: alvo, baseHash: sha(Buffer.from('v1')) } });
+  await call('DELETE', url(a.id) + '/shares/u2'); await call('DELETE', url(b.id)); await call('PUT', url(c.id) + '/shares/u2', { role: 'view' });
+  assert.deepEqual([await end(ua), await end(ub), await end(uc), await end(us)], [410, 410, 410, 410]);
+  assert.ok(!names(await list('c:c1')).includes('tarde.bin'));
+  assert.equal((await call('GET', url(alvo) + '/versions')).body.items.length, 1);
+});
+
+test('Mover não passa do limite de pastas nem fecha um círculo', async () => {
+  const chain = async (tag) => {
+    const top = (await call('POST', '/api/files/folders', { area: 'w:w1', name: tag + '0' })).body.id;
+    let at = top;
+    for (let i = 1; i < 12; i++) at = (await call('POST', '/api/files/folders', { area: 'w:w1', name: tag + i, parentId: at })).body.id;
+    return { top, end: at };
+  };
+  const a = await chain('fa'), b = await chain('fb');
+  assert.equal((await call('PATCH', '/api/files/nodes/' + b.top, { parentId: a.end })).status, 400);
+  assert.equal((await call('PATCH', '/api/files/nodes/' + b.top, { parentId: a.top })).status, 200, 'dentro do limite');
+});
+
+test('Lixeira: excluir de vez apaga só o que está nela, com o conteúdo e a cópia', async () => {
+  const only = crypto.randomBytes(71), shared = crypto.randomBytes(72), W = { area: 'w:w1' };
+  const dir = (await call('POST', '/api/files/folders', { ...W, name: 'Adeus' })).body.id;
+  const a = (await send(only, 'a.bin', undefined, { ...W, parentId: dir })).body.nodeId;
+  const b = (await send(shared, 'b.bin', undefined, W)).body.nodeId, twin = (await send(shared, 'gemeo.bin', undefined, W)).body.nodeId;
+  await api.tick(); await api.backupPending();
+  await pool.query('UPDATE file_blobs SET created_at = 1 WHERE hash = ANY($1)', [[sha(only), sha(shared)]]);
+  const purge = (ids, who) => call('POST', '/api/files/batch', { action: 'purge', ids }, who);
+  assert.equal((await purge([dir, b])).body.done.length, 0, 'fora da lixeira não exclui de vez');
+  assert.equal((await raw(`/api/files/nodes/${b}/content`)).status, 200);
+  for (const id of [dir, b]) await call('DELETE', '/api/files/nodes/' + id);
+  for (const who of ['org_a:u2', 'org_b:u1', 'org_a:u3:fl']) assert.equal((await purge([dir, b], who)).body.done.length, 0, who);
+  assert.equal((await purge([a])).body.done.length, 0, 'o que está dentro sai com a pasta');
+  const used = api.orgUsage('org_a').bytes;
+  assert.deepEqual((await purge([dir, b])).body.done, [dir, b]);
+  await api.tick(); await api.cleanUp();
+  assert.equal((await call('POST', `/api/files/nodes/${b}/restore`)).status, 404);
+  assert.equal((await pool.query('SELECT 1 FROM file_nodes WHERE id = ANY($1)', [[dir, a, b]])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM file_versions WHERE node_id = ANY($1)', [[a, b]])).rowCount, 0);
+  assert.equal(fs.existsSync(blob('org_a', only)), false);
+  assert.equal(fs.existsSync(path.join(copyDir, 'org_a', sha(only))), false);
+  assert.equal(used - api.orgUsage('org_a').bytes, 71);
+  assert.equal((await raw(`/api/files/nodes/${twin}/content`)).status, 200, 'outro arquivo com o mesmo conteúdo continua');
+});
+
+test('Lixeira: quem recebeu a pasta e o app do computador não excluem de vez', async () => {
+  const dir = (await call('POST', '/api/files/folders', { area: 'c:c1', name: 'Da equipe' })).body.id;
+  await call('PUT', `/api/files/nodes/${dir}/shares/u2`, { role: 'edit' });
+  const id = (await send(Buffer.from('z'), 'z.bin', undefined, { area: 'c:c1', parentId: dir })).body.nodeId;
+  await call('DELETE', '/api/files/nodes/' + id);
+  const purge = (who) => call('POST', '/api/files/batch', { action: 'purge', ids: [id] }, who);
+  assert.equal((await purge('org_a:u2')).body.failed.length, 1);
+  assert.equal((await purge('org_a:u1::app')).status, 403);
+  assert.equal((await call('POST', `/api/files/nodes/${id}/restore`)).status, 200);
 });
 
 test('Link público: só leitura, só o que está dentro, com validade e fim imediato', async () => {

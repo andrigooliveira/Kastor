@@ -8059,7 +8059,7 @@ function _flTable(items, mode) {
       ${search ? `<td class="fl-where" translate="no">${esc([_fl.area && n.where.length ? '' : _flArea(area)?.name, ...n.where].filter(Boolean).join(' / '))}</td>` : ''}
       <td class="fl-num${n.kind === 'file' || n.children ? '' : ' is-blank'}">${n.kind === 'file' ? _orgBytes(n.size) : n.children ? _flItems(n.children) : '—'}</td>
       <td class="fl-num"><span title="${_flTitle(at)}">${_flWhen(at)}</span>${who ? ` · <span translate="no">${esc(who)}</span>` : ''}</td>
-      <td class="mc-act fl-act">${trash ? `<button type="button" class="btn btn-ghost btn-sm" onclick="flRestore(['${n.id}'])"><i data-lucide="rotate-ccw" class="ic-sm"></i> Restaurar</button>` : _flMenu(n)}</td></tr>`;
+      <td class="mc-act fl-act">${trash ? `<button type="button" class="btn btn-ghost btn-sm" onclick="flRestore(['${n.id}'])"><i data-lucide="rotate-ccw" class="ic-sm"></i> Restaurar</button><button type="button" class="btn btn-ghost btn-sm trash-purge-btn" title="Excluir definitivamente" aria-label="Excluir definitivamente" onclick="flPurge(['${n.id}'])"><i data-lucide="trash-2" class="ic-sm"></i></button>` : _flMenu(n)}</td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 function _flSearchHTML(d) {
@@ -8141,7 +8141,7 @@ function _flSync() {
   $('fl-sel-dl').hidden = _fl.trash;
   $('fl-sel-rm').hidden = _fl.trash || !_flEdit();
   $('fl-sel-mv').hidden = _fl.trash || !_flEdit() || !!_fl.q.trim();
-  $('fl-sel-back').hidden = !_fl.trash;
+  $('fl-sel-back').hidden = $('fl-sel-purge').hidden = !_fl.trash;
 }
 /* Teclado do Arquivos. Sem nada marcado, vale o item com o foco. */
 const _flFree = (ev) => currentPage === 'files' && !document.querySelector('.modal-overlay.open, .att-preview-overlay.open, #cmdk.open, .fl-ctx') && !ev.target.closest?.('input:not([type=checkbox]), textarea, select, [contenteditable]');
@@ -8162,7 +8162,8 @@ document.addEventListener('keydown', ev => {
     else if (k === 'backspace' && live && _flEdit()) go(() => flTrash(ids)); // Mac
     return;
   }
-  if (k === 'delete' && live && _flEdit()) go(() => flTrash(ids));
+  if (k === 'delete' && ids.length && _fl.trash) go(() => flPurge(ids));
+  else if (k === 'delete' && live && _flEdit()) go(() => flTrash(ids));
   else if (k === 'f2' && live && ids.length === 1 && _flEdit()) go(() => flRename(ids[0]));
 });
 // Ctrl+V: arquivos copiados no computador são enviados; senão, cola o que foi copiado aqui.
@@ -8236,7 +8237,7 @@ async function _flDuplicate(ids) {
   }
   function forItems(ids) {
     const n = ids.length === 1 ? _flById(ids[0]) : null, edit = _flEdit(), area = n?.area || _fl.area, find = !!_fl.q.trim();
-    if (_fl.trash) return [{ icon: 'rotate-ccw', label: 'Restaurar', fn: () => flRestore(ids) }];
+    if (_fl.trash) return [{ icon: 'rotate-ccw', label: 'Restaurar', fn: () => flRestore(ids) }, 0, { icon: 'trash-2', label: 'Excluir definitivamente', key: 'Delete', danger: true, fn: () => flPurge(ids) }];
     const dir = n?.kind === 'folder', href = dir && orgUrl(_flPath(area, n.id, false));
     return [
       dir && { icon: 'folder-open', label: 'Abrir', sub: [
@@ -8456,6 +8457,16 @@ async function flTrash(ids) {
   const ok = await showConfirm({ title: many ? 'Excluir itens' : n.kind === 'folder' ? 'Excluir pasta' : 'Excluir arquivo', message: `${what} Dá para restaurar por ${_fl.trashDays} dias.`, okLabel: 'Excluir', danger: true });
   const done = ok ? await _flBatch('trash', ids) : [];
   if (done.length) toast(done.length === 1 ? 'Foi para a lixeira.' : `${done.length} itens foram para a lixeira.`, 'success', { label: 'Desfazer', fn: () => flRestore(done) });
+}
+/* Sai da lixeira e do servidor, com todas as versões. Não tem volta. */
+async function flPurge(ids) {
+  const n = _flById(ids[0]), many = ids.length > 1;
+  if (!n) return;
+  const what = many ? `<b>${_flItems(ids.length)}</b> saem do reWork para sempre. As pastas levam tudo o que têm dentro.`
+    : `<b translate="no">${esc(n.name)}</b> ${n.kind === 'folder' ? 'sai do reWork para sempre, com tudo o que tem dentro.' : 'sai do reWork para sempre, com todas as versões.'}`;
+  const ok = await showConfirm({ title: 'Excluir definitivamente', message: `${what} Não dá para desfazer.`, okLabel: 'Excluir para sempre', danger: true });
+  const done = ok ? await _flBatch('purge', ids) : [];
+  if (done.length) toast(done.length === 1 ? 'Excluído para sempre.' : `${done.length} itens excluídos para sempre.`);
 }
 async function flRestore(ids) {
   const done = await _flBatch('restore', ids);

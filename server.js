@@ -1138,6 +1138,7 @@ function requireAuth(req, res, next) {
       return res.status(403).json({ error: 'Confirme um e-mail na sua conta para continuar usando o reWork.', code: 'email_required' });
     }
     req.user = user; req.token = token;
+    req.desktop = !!(session.data && session.data.scope === 'files'); // app do computador
     req.org = tenancy.orgById(m.orgId); req.membership = m;
     next();
   });
@@ -2019,7 +2020,9 @@ const jsonSm = express.json({ limit: '200kb' });
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/') && req.path !== '/api/stream' && req.path !== '/api/files/sync/revs' && !req.path.startsWith('/api/health')) {
     const start = Date.now();
-    res.on('finish', () => console.log(`${req.method} ${req.path} → ${res.statusCode} ${Date.now() - start}ms`));
+    // O código de um link público ou de um ZIP dá acesso: não vai para o registro.
+    const shown = req.path.replace(/^(\/api\/(?:share|files\/zip|me\/qr-login)\/)[^/]+/, '$1…');
+    res.on('finish', () => console.log(`${req.method} ${shown} → ${res.statusCode} ${Date.now() - start}ms`));
   }
   next();
 });
@@ -6468,6 +6471,8 @@ app.put('/api/users/:id', requireAuth, adminOnly, (req, res) => {
   if (password) {
     if (String(password).length < PASSWORD_MIN) return res.status(400).json({ error: `A senha deve ter pelo menos ${PASSWORD_MIN} caracteres` });
     auth.setPassword(u.id, password);
+    // Senha trocada encerra as sessões abertas, inclusive a do app do computador.
+    auth.dropTokensFor(u.id, u.id === req.user.id ? req.token : null);
   }
   saveEntity('users', u);
   res.json(publicUser(u));
@@ -7577,6 +7582,7 @@ try {
     orgPeople: () => (db.users || []).filter(u => u.active !== false),
     onShare: (userId, node, by) => notify(userId, 'folder_shared', { demandName: node.name, folderId: node.id }, by.id),
     shareLimit: makeRateLimit(new Map(), 1500, 'consultas'),
+    zipLimit: makeRateLimit(new Map(), 20, 'downloads em ZIP'),
     // Área de um cliente segue a equipe dele; cliente excluído some junto.
     canAccess: (user, area) => {
       const id = area.slice(2);

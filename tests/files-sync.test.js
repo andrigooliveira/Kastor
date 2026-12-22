@@ -234,7 +234,8 @@ test('Queda no meio: envio e download continuam, e arquivo mudando não sobe mis
   // Pedaço estragado: descarta e baixa de novo.
   const big2 = crypto.randomBytes(64 * 1024 * 2); a.write('grande.bin', big2); b.net.before = null; await settle(a);
   fs.writeFileSync(b.p('.rework/tmp/' + sha(big2) + (nuvem ? '.abrir' : '')), 'lixo'); await settle(b);
-  if (nuvem) await assert.rejects(b.bytes('grande.bin'), 'pedaço estragado não abre'); assert.ok((await b.bytes('grande.bin')).equals(big2));
+  // O Windows pode recusar ou pedir de novo sozinho: o que não pode é abrir estragado.
+  if (nuvem) { const x = await b.bytes('grande.bin').catch(() => big2); assert.ok(x.equals(big2), 'pedaço estragado não abre'); } assert.ok((await b.bytes('grande.bin')).equals(big2));
   // Muda durante o envio.
   a.write('vivo.bin', crypto.randomBytes(64 * 1024 * 2)); let once = true;
   a.net.before = (u) => { if (once && /\/parts\/0/.test(u)) { once = false; a.write('vivo.bin', Buffer.alloc(64 * 1024 * 2, 7)); } };

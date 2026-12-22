@@ -305,10 +305,11 @@ function createTree({ pool }) {
       SELECT id, parent_id, name, 0 AS d FROM file_nodes WHERE id = $2 AND org_id = $1
       UNION ALL SELECT p.id, p.parent_id, p.name, up.d + 1 FROM file_nodes p JOIN up ON p.id = up.parent_id WHERE up.d < 100)`;
   /* O que a pessoa pode numa pasta ou arquivo, por ele ou por uma pasta acima.
-     root: a mais alta compartilhada com ela, de onde não sobe. */
+     root: a mais alta compartilhada com ela, de onde não sobe.
+     editRoot: a mais alta que ela edita, que pode estar dentro de outra só para ver. */
   async function shareFor(orgId, userId, nodeId) {
     const rows = await all(pool, `${UP} SELECT up.id, s.role FROM up JOIN file_shares s ON s.node_id = up.id AND s.user_id = $3 ORDER BY up.d DESC`, [orgId, nodeId, userId]);
-    return rows.length ? { role: rows.some(r => r.role === 'edit') ? 'edit' : 'view', root: rows[0].id } : null;
+    return rows.length ? { role: rows.some(r => r.role === 'edit') ? 'edit' : 'view', root: rows[0].id, editRoot: rows.find(r => r.role === 'edit')?.id } : null;
   }
   const sharesOf = (orgId, nodeId) => all(pool, `${UP} SELECT s.*, up.name AS node_name, up.d FROM up JOIN file_shares s ON s.node_id = up.id ORDER BY up.d, s.created_at`, [orgId, nodeId]);
   const sharedWith = (orgId, userId) => all(pool, `SELECT n.*, s.role AS share_role, s.created_by AS share_by,
@@ -339,6 +340,12 @@ function createTree({ pool }) {
       if (parentId !== undefined) {
         const path = await folderIn(c, node.org_id, area, to);
         if (path.some(p => p.id === node.id)) throw fail('BAD_MOVE', 'Uma pasta não pode ir para dentro dela mesma.');
+        // Sem este limite, mover em etapas passaria do que pathOf alcança, e daria para fechar um círculo.
+        const { h } = node.kind !== 'folder' || !to ? { h: 0 } : await one(c, `WITH RECURSIVE down AS (
+            SELECT id, 1 AS d FROM file_nodes WHERE id = $1
+            UNION ALL SELECT k.id, down.d + 1 FROM file_nodes k JOIN down ON k.parent_id = down.id WHERE k.kind = 'folder' AND down.d <= ${MAX_DEPTH})
+          SELECT MAX(d) AS h FROM down`, [node.id]);
+        if (path.length + h > MAX_DEPTH) throw fail('BAD_MOVE', `O limite é de ${MAX_DEPTH} pastas, uma dentro da outra.`);
       }
       const clash = await sibling(c, node.org_id, area, to, as);
       if (clash && clash.id !== node.id) throw fail('EXISTS', 'Já existe um item com esse nome aqui.');
@@ -354,7 +361,7 @@ function createTree({ pool }) {
      (não ocupa espaço de novo). Leva só a versão atual e nenhum compartilhamento. */
   async function copy(node, { area, parentId, userId }) {
     return tx(async (c) => {
-      await lockArea(c, node.org_id, area);
+      for (const a of [...new Set([node.area, area])].sort()) await lockArea(c, node.org_id, a); // a origem não pode ser excluída de vez no meio
       const path = await folderIn(c, node.org_id, area, parentId);
       // Lê tudo antes de gravar: copiar uma pasta para dentro dela mesma não entra em laço.
       const rows = await all(c, `WITH RECURSIVE down AS (
@@ -387,6 +394,22 @@ function createTree({ pool }) {
       return one(c, 'UPDATE file_nodes SET deleted_at = NULL, deleted_by = NULL, parent_id = $2, name = $3 WHERE id = $1 RETURNING *', [node.id, to, name]);
     });
   }
+  /* Exclui de vez um item da lixeira, com tudo o que há dentro e todas as versões.
+     Devolve o que saiu; o conteúdo é apagado por files.js, se mais ninguém usa. */
+  async function purge(node) {
+    return tx(async (c) => {
+      await lockArea(c, node.org_id, node.area);
+      const rows = await all(c, `WITH RECURSIVE down AS (
+          SELECT id FROM file_nodes WHERE id = $1 AND org_id = $2 AND area = $3 AND deleted_at IS NOT NULL
+          UNION ALL SELECT k.id FROM file_nodes k JOIN down d ON k.parent_id = d.id)
+        SELECT id FROM down`, [node.id, node.org_id, node.area]);
+      if (!rows.length) throw fail('BAD_ID', 'Este item não está mais na lixeira.');
+      const ids = rows.map(r => r.id);
+      const hashes = (await all(c, 'SELECT DISTINCT hash FROM file_versions WHERE node_id = ANY($1)', [ids])).map(r => r.hash);
+      await c.query('DELETE FROM file_nodes WHERE id = $1', [node.id]); // o que há dentro vai junto (cascade)
+      return { ids, hashes };
+    });
+  }
   const restoreVersion = (node, v, userId) => tx(async (c) => {
     await lockArea(c, node.org_id, node.area);
     const now = await one(c, 'SELECT * FROM file_nodes WHERE id = $1', [node.id]);
@@ -399,11 +422,11 @@ function createTree({ pool }) {
     for (const t of ['file_shares', 'file_versions', 'file_nodes', 'file_areas', 'file_revs']) await pool.query(`DELETE FROM ${t} WHERE org_id = $1`, [orgId]);
   }
 
-  return { init: () => pool.query(SCHEMA), tx, ensureArea, ensureFolders, createFolder, commitFile, getNode, list, listTrash, versions, version, folders, totals, search, inside, shareFor, sharesOf, sharedWith, sharePerson, unsharePerson, shareLink, unshareLink, byToken, foldersUnder, trail, change, copy, revs, snapshot, trashSeen, trash, restore, restoreVersion, purgeTrash, purgeOrg };
+  return { init: () => pool.query(SCHEMA), tx, ensureArea, ensureFolders, createFolder, commitFile, getNode, list, listTrash, versions, version, folders, totals, search, inside, shareFor, sharesOf, sharedWith, sharePerson, unsharePerson, shareLink, unshareLink, byToken, foldersUnder, trail, change, copy, revs, snapshot, trashSeen, trash, restore, restoreVersion, purge, purgeTrash, purgeOrg };
 }
 
 /* ── Rotas ── */
-function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, mime, inlineSafe, orgs, orgActive = () => true, orgPeople = () => [], onShare, shareLimit = (req, res, next) => next() }) {
+function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, mime, inlineSafe, orgs, orgActive = () => true, orgPeople = () => [], onShare, shareLimit = (req, res, next) => next(), zipLimit = (req, res, next) => next() }) {
   const num = (v) => (v === null || v === undefined ? null : Number(v));
   const view = (n) => ({
     id: n.id, kind: n.kind, name: n.name, parentId: n.parent_id, version: n.version, size: num(n.size), children: n.children === undefined ? undefined : Number(n.children),
@@ -457,7 +480,7 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
     return fn(req, res, node, await check(req, node, need));
   });
   // A pasta compartilhada em si é de quem compartilhou: quem recebeu muda só o que há dentro.
-  const notRoot = (node, a) => { if (a.role !== 'team' && a.root === node.id) throw fail('NO_EDIT', 'Só a equipe dona da pasta pode mudar a própria pasta.'); };
+  const notRoot = (node, a) => { if (a.role !== 'team' && (a.root === node.id || a.editRoot === node.id)) throw fail('NO_EDIT', 'Só a equipe dona da pasta pode mudar a própria pasta.'); };
   /* Destino de mover e copiar. `raw` é o cliente, a equipe ou a pasta
      compartilhada onde a pessoa está; sem ele, fica onde o item já está. */
   async function target(req, node, a, to, raw) {
@@ -537,17 +560,23 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
   const ACTIONS = {
     trash: (req, n, a) => { notRoot(n, a); return tree.trash(n, req.user.id); },
     restore: (req, n) => tree.restore(n),
+    purge: (req, n) => files.purgeNode(n, req.user.id),
     move: (req, n, a) => move(req, n, a, req.body.parentId, req.body.area),
     copy: async (req, n, a) => tree.copy(n, await target(req, n, a, req.body.parentId, req.body.area))
   };
   app.post('/api/files/batch', guard, route(async (req, res) => {
     const b = req.body || {}, act = Object.hasOwn(ACTIONS, b.action) ? ACTIONS[b.action] : null;
     if (!act) return res.status(400).json({ error: 'Ação inválida.' });
+    const purge = b.action === 'purge', out = new Set(); // out: o que já saiu com a pasta em que estava
+    // Não tem volta: só pela plataforma. Uma chave do app do computador que vaze não apaga nada de vez.
+    if (purge && req.desktop) return res.status(403).json({ error: 'Para excluir de vez, use o reWork no navegador.', code: 'scope' });
     const done = [], failed = [], made = []; // made: as cópias criadas
     for (const id of readIds(b.ids)) {
       try {
-        const node = await tree.getNode(req.org.id, id, { trashed: b.action === 'restore' });
-        const r = await act(req, node, await check(req, node, b.action === 'copy' ? 'view' : 'edit')); // copiar não mexe no original
+        if (out.has(id)) { done.push(id); continue; }
+        const node = await tree.getNode(req.org.id, id, { trashed: purge || b.action === 'restore' });
+        const r = await act(req, node, await check(req, node, purge ? 'team' : b.action === 'copy' ? 'view' : 'edit')); // copiar não mexe no original
+        if (purge) r.forEach(x => out.add(x));
         if (b.action === 'copy') made.push(r.id);
         done.push(id);
       } catch (e) {
@@ -731,9 +760,9 @@ function setupTreeRoutes(app, { tree, files, guard, route, areaInfo, canAccess, 
   app.get('/api/share/:token/nodes/:id/content', withLinkNode((req, res, node) => content(req, res, node, false)));
   app.get('/api/share/:token/nodes/:id/thumb', withLinkNode(thumb));
   app.get('/api/share/:token/nodes/:id/story', withLinkNode(story));
-  app.get('/api/share/:token/nodes/:id/zip', withLinkNode(async (req, res, node) => sendZip(res, await zipItems(node.org_id, [node.id], () => true))));
+  app.get('/api/share/:token/nodes/:id/zip', zipLimit, withLinkNode(async (req, res, node) => sendZip(res, await zipItems(node.org_id, [node.id], () => true))));
 
-  return { scopeOf, folderOf, check, notRoot, within };
+  return { scopeOf, folderOf, check, notRoot, within, inTeam };
 }
 
 module.exports = { createTree, setupTreeRoutes, cleanName, AREA_RE };

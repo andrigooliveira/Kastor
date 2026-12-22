@@ -2817,6 +2817,7 @@ html:has(#app-loading-screen:not(.is-hidden)) body{overflow:hidden!important}
           <button type="button" class="btn btn-ghost btn-sm" id="fl-sel-mv" onclick="flMove([..._fl.sel])"><i data-lucide="folder-input" class="ic-sm"></i> Mover</button>
           <button type="button" class="btn btn-ghost btn-sm fl-sel-rm" id="fl-sel-rm" onclick="flTrash([..._fl.sel])"><i data-lucide="trash-2" class="ic-sm"></i> Excluir</button>
           <button type="button" class="btn btn-ghost btn-sm" id="fl-sel-back" onclick="flRestore([..._fl.sel])"><i data-lucide="rotate-ccw" class="ic-sm"></i> Restaurar</button>
+          <button type="button" class="btn btn-ghost btn-sm fl-sel-rm" id="fl-sel-purge" onclick="flPurge([..._fl.sel])"><i data-lucide="trash-2" class="ic-sm"></i> Excluir definitivamente</button>
         </div>
         <div class="filters-bar fl-bar-top" id="fl-bar-top">
           <div class="filter-input-wrap" id="fl-search-wrap">

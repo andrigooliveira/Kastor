@@ -22370,6 +22370,7 @@ a.user-mini-card-name:hover { text-decoration: underline; text-underline-offset:
 @media (prefers-reduced-motion: reduce) { .fl-stack-n { animation: none; } }
 .fl-sel-info { display: inline-flex; align-items: baseline; gap: 8px; padding: 0 6px; font-size: var(--fs-base); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fl-sel .fl-sel-rm { color: var(--danger); }
+.fl-act .trash-purge-btn { margin-left: 4px; }
 .fl-foot { display: flex; align-items: center; gap: 4px; padding: 10px 6px 10px 12px; }
 #page-files .fl-over { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-dim); }
 .fl-drop-hint { display: none; position: sticky; bottom: 16px; justify-content: center; pointer-events: none; z-index: 3; }

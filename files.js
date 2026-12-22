@@ -329,6 +329,9 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
       try {
         await tree.tx(async (c) => {
           await lockBlob(c, b.org_id, b.hash);
+          // Alguém copiou ou restaurou uma versão com este conteúdo depois da marca: ele fica.
+          const kept = await c.query('UPDATE file_blobs SET purge = FALSE WHERE org_id = $1 AND hash = $2 AND EXISTS (SELECT 1 FROM file_versions v WHERE v.org_id = $1 AND v.hash = $2)', [b.org_id, b.hash]);
+          if (kept.rowCount) return usage.delete(b.org_id);
           const { rowCount } = await c.query('DELETE FROM file_blobs WHERE org_id = $1 AND hash = $2 AND purge', [b.org_id, b.hash]);
           if (!rowCount) return; // voltou a ser usado
           if (target) await target.remove(keyOf(b));
@@ -346,6 +349,18 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
     for (const orgId of new Set(rows.map(r => r.org_id))) { usage.delete(orgId); await refreshUsage(orgId); }
     return rows.length;
   }
+  /* Excluir de vez, pedido por uma pessoa. O conteúdo (e a cópia de segurança)
+     sai logo em seguida, menos o que outro arquivo ou versão ainda usa. */
+  async function purgeNode(node, userId) {
+    const { ids, hashes } = await tree.purge(node);
+    log.warn(`[files] excluído de vez: ${node.org_id}/${node.id} (${ids.length} itens) por ${userId}`);
+    await q(`UPDATE file_blobs b SET purge = TRUE WHERE org_id = $1 AND hash = ANY($2) AND NOT purge
+      AND NOT EXISTS (SELECT 1 FROM file_versions v WHERE v.org_id = b.org_id AND v.hash = b.hash)`, [node.org_id, hashes]);
+    usage.delete(node.org_id);
+    await refreshUsage(node.org_id);
+    setTimeout(tick, 0);
+    return ids;
+  }
   async function cleanUp() { await dropStaleUploads(); await tree.purgeTrash(); await markUnused(); await purgeBackups(); }
 
   let ticking = null;
@@ -357,7 +372,7 @@ function createFiles({ pool, dir, target, minFreeBytes = 20 * GB, partSize = PAR
 
   return {
     storage, tree, target, minFreeBytes, init, cleanUp, orgUsage, pendingBytes, partCount, startUpload, getUpload, receivedParts, putPart, finishUpload, cancelUpload,
-    dropStaleUploads, backupPending, restoreBlob, verify, checkSome, health, drill, status, purgeOrg, tick
+    dropStaleUploads, backupPending, restoreBlob, verify, checkSome, health, drill, status, purgeOrg, purgeNode, tick
   };
 }
 
@@ -402,6 +417,21 @@ function setupFiles(app, deps) {
     if (!u) return res.status(404).json({ error: 'Este envio não existe mais. Comece de novo.', code: 'gone' });
     return fn(req, res, u);
   });
+  /* O acesso pode ter acabado durante o envio (que pode levar dias). Vale o de agora. */
+  async function stillAllowed(req, u) {
+    if (u.status === 'done' || !u.area) return;
+    try {
+      const at = u.parent_id ? await files.tree.getNode(req.org.id, u.parent_id) : null, base = u.sync && u.sync.baseId ? await files.tree.getNode(req.org.id, u.sync.baseId) : null;
+      if (at) await check(req, at, 'edit');
+      // Sem a pasta, o arquivo cairia na raiz do cliente: só para quem é da equipe.
+      else if (!access.inTeam(req.user, u.area)) throw fail('NO_FOLDER', '');
+      if (base) await check(req, base, 'edit');
+    } catch (e) {
+      if (!/^(BAD_ID|NO_FOLDER|NO_EDIT)$/.test(e.code)) throw e;
+      await files.cancelUpload(u);
+      throw fail('LOST', 'A pasta deste envio não existe mais ou você perdeu o acesso a ela.');
+    }
+  }
   const view = async (u) => ({
     id: u.id, name: u.name, size: Number(u.size), partSize: u.part_size, parts: files.partCount(u), status: u.status,
     nodeId: u.node_id || undefined,
@@ -442,6 +472,7 @@ function setupFiles(app, deps) {
     res.json({ ok: true });
   }));
   app.post('/api/files/uploads/:id/finish', guard, withUpload(async (req, res, u) => {
+    await stillAllowed(req, u);
     let timer;
     const done = await Promise.race([files.finishUpload(u), new Promise(r => { timer = setTimeout(r, FINISH_WAIT_MS, null); })]).finally(() => clearTimeout(timer));
     if (!done) return res.status(202).json({ id: u.id, status: 'checking' });
