@@ -252,6 +252,27 @@ test('Nome que o reWork não aceita avisa, e o resto sincroniza', async () => {
   fs.renameSync(a.p(' espaço.txt'), a.p('espaço.txt')); await settle(a, b); assert.equal(b.read('espaço.txt'), 'x'); assert.equal(a.s.snapshot().issues.length, 1);
 });
 
+test('Oculto não sincroniza: não sobe, e ocultar o que já subiu não apaga nada no reWork', async () => {
+  const A = 'c:ocultos', set = new Set(), [a, b] = await pair(A, rust ? {} : { hidden: (_, full) => set.has(full) });
+  const hide = (c, f, on = true) => { if (rust) require('child_process').execFileSync('attrib', [on ? '+h' : '-h', c.p(f)]); else set[on ? 'add' : 'delete'](c.p(f)); };
+  const lixeira = async () => (await pool.query('SELECT count(*)::int AS n FROM file_nodes WHERE area = $1 AND deleted_at IS NOT NULL', [A])).rows[0].n;
+  a.write('Segredo/dentro.txt', 'x'); a.write('oculto.txt', 'x'); a.write('Peças/um.txt', 'um'); a.write('Peças/Sub/dois.txt', 'dois'); a.write('solto.txt', 'v1');
+  hide(a, 'Segredo'); hide(a, 'oculto.txt'); await settle(a, b);
+  const all = { 'Peças/': '', 'Peças/Sub/': '', 'Peças/Sub/dois.txt': 'dois', 'Peças/um.txt': 'um', 'solto.txt': 'v1' };
+  assert.deepEqual(await remote(A), all); await equal(A, b); assert.equal(a.s.snapshot().issues.length, 0);
+  // Já sincronizado: ocultar, mudar, renomear e até apagar não mexe no reWork nem no outro computador.
+  hide(a, 'Peças'); hide(a, 'solto.txt'); await settle(a, b); assert.deepEqual(await remote(A), all); await equal(A, b);
+  a.write('Peças/novo.txt', 'so aqui'); fs.rmSync(a.p('Peças/um.txt')); fs.renameSync(a.p('solto.txt'), a.p('outro.txt')); if (!rust) hide(a, 'outro.txt');
+  await settle(a, b); assert.deepEqual(await remote(A), all); await equal(A, b);
+  // Renomeado e ocultado de uma vez, entre duas rodadas.
+  b.write('par.txt', 'par'); await settle(b, a); fs.renameSync(a.p('par.txt'), a.p('par2.txt')); hide(a, 'par2.txt'); await settle(a, b);
+  assert.equal((await remote(A))['par.txt'], 'par'); assert.equal(await lixeira(), 0);
+  // Mudou lá: quem ocultou fica com o que tem. Reexibir volta a sincronizar, sem perder nada.
+  b.write('Peças/Sub/dois.txt', 'dois v2'); await settle(b, a); assert.equal(a.read('Peças/Sub/dois.txt'), 'dois');
+  hide(a, 'Peças', false); await settle(a, b); const r = await equal(A, b);
+  assert.equal(r['Peças/novo.txt'], 'so aqui'); assert.equal(r['Peças/um.txt'], 'um'); assert.equal(r['Peças/Sub/dois.txt'], 'dois v2'); assert.equal(a.read('Peças/Sub/dois.txt'), 'dois v2'); assert.equal(await lixeira(), 0);
+});
+
 test('Gerenciador: escolhe, sincroniza sozinho nos dois sentidos, pausa, guarda a conta e para quando é desconectado', async () => {
   const A = 'c:gerente', home = path.join(root, 'casa', 'reWork'), b = await pc('bia', A), avisos = [];
   b.write('Campanha/um.txt', 'um'); b.write('solto.txt', 'solto'); await settle(b);

@@ -124,6 +124,8 @@ struct Node {
     name: String,
     dir: bool,
     kids: BTreeMap<String, usize>,
+    /// Nomes ocupados aqui dentro por itens ocultos, que não sincronizam.
+    hid: HashSet<String>,
     st: Stat,
     h: Option<String>,
     /// Sob demanda: a identidade guardada no disco pode estar velha.
@@ -703,12 +705,18 @@ impl Eng {
            arquivo, e continua sendo ele); o que sobrar, pela identidade no disco,
            que é como se reconhece um item movido ou renomeado. */
         let (mut loose, mut queue) = (VecDeque::new(), VecDeque::from([(TOP, Some(String::new()))]));
+        let mut hid_ino: HashSet<(bool, String)> = HashSet::new();
         loop {
             while let Some((node, base_id)) = queue.pop_front() {
                 let known = base_id.and_then(|b| kids_of.get(&b));
                 for (name, st) in self.list(node)? {
                     self.stop.check()?;
                     let key = key_of(&name);
+                    if st.hidden {
+                        self.nodes[node].hid.insert(key);
+                        hid_ino.insert((st.dir, st.i));
+                        continue;
+                    }
                     let c = self.nodes.len();
                     let dir = st.dir;
                     self.nodes.push(Node { name, dir, st, ..Default::default() });
@@ -731,6 +739,18 @@ impl Eng {
             }
             if self.nodes[c].dir {
                 queue.push_back((c, id));
+            }
+        }
+        /* Já sincronizava e foi ocultado: para de acompanhar, com o que há dentro. Sem
+           a base, não conta como excluído aqui, e o que está no reWork fica como está. */
+        let mut out: Vec<String> = self.base.iter().filter(|(id, b)| {
+            let parent = b.p.as_ref().map_or(Some(TOP), |p| self.l.get(p).copied());
+            !self.l.contains_key(*id) && (parent.is_some_and(|p| self.nodes[p].hid.contains(&key_of(&b.n))) || (!b.i.is_empty() && hid_ino.contains(&(b.dir(), b.i.clone()))))
+        }).map(|(id, _)| id.clone()).collect();
+        while let Some(id) = out.pop() {
+            if self.base.remove(&id).is_some() {
+                self.dirty = true;
+                out.extend(kids_of.get(&id).into_iter().flat_map(|k| k.values()).filter(|k| !self.l.contains_key(*k)).cloned());
             }
         }
         let files = self.nodes.iter().filter(|n| !n.dir).count();
@@ -824,7 +844,7 @@ impl Eng {
 
     /* ── Mexer no computador ── */
     fn free_name(&self, parent: usize, name: &str) -> String {
-        (2..).map(|i| with_suffix(name, &format!(" ({i})"))).find(|n| !self.nodes[parent].kids.contains_key(&key_of(n))).unwrap()
+        (2..).map(|i| with_suffix(name, &format!(" ({i})"))).map(|n| (key_of(&n), n)).find(|(k, _)| !self.nodes[parent].kids.contains_key(k) && !self.nodes[parent].hid.contains(k)).unwrap().1
     }
     fn move_local(&mut self, i: usize, parent: usize, name: &str) -> io::Result<()> {
         let (from, to) = (self.full(i), self.full(parent).join(name));
@@ -846,7 +866,7 @@ impl Eng {
         let parent = parent.unwrap_or(here);
         let want = name.or_else(|| (parent != here).then(|| self.nodes[i].name.clone()));
         let to = match want {
-            Some(w) if !self.nodes[parent].kids.contains_key(&key_of(&w)) => w,
+            Some(w) if !self.nodes[parent].kids.contains_key(&key_of(&w)) && !self.nodes[parent].hid.contains(&key_of(&w)) => w,
             w => self.free_name(parent, &w.unwrap_or_else(|| self.nodes[i].name.clone())),
         };
         self.move_local(i, parent, &to)?;
@@ -952,7 +972,8 @@ impl Eng {
         if !self.nodes[i].dir {
             return st.same(&self.nodes[i].st);
         }
-        let Ok(now) = self.list(i) else { return false };
+        let Ok(mut now) = self.list(i) else { return false };
+        now.retain(|(_, st)| !st.hidden);
         now.len() == self.nodes[i].kids.len() && now.iter().all(|(n, st)| self.nodes[i].kids.get(&key_of(n)).is_some_and(|&c| self.nodes[c].dir == st.dir && self.unchanged(c)))
     }
 
@@ -988,6 +1009,8 @@ impl Eng {
         };
         let mut order = self.order.clone();
         order.sort_by_cached_key(depth);
+        // Pastas que não descem: o que há nelas também não.
+        let mut skip: HashSet<String> = HashSet::new();
         for id in order {
             self.stop.check()?;
             let r = self.r[&id].clone();
@@ -1011,6 +1034,10 @@ impl Eng {
                 }
                 continue;
             }
+            if r.p.as_ref().is_some_and(|p| skip.contains(p)) {
+                skip.insert(id);
+                continue;
+            }
             let Some(parent) = parent else {
                 // A pasta de cima não entrou; volta com ela.
                 if !r.p.as_ref().is_some_and(|p| self.base.contains_key(p)) {
@@ -1018,9 +1045,11 @@ impl Eng {
                 }
                 continue;
             };
-            if !ok_on_windows(&r.n) {
+            if ignored(&r.n) || self.nodes[parent].hid.contains(&key_of(&r.n)) {
+                skip.insert(id);
+            } else if !ok_on_windows(&r.n) {
                 self.issue(&self.rel_in(parent, &r.n), "O Windows não aceita este nome. Renomeie pelo reWork.");
-            } else if !ignored(&r.n) {
+            } else {
                 self.arrive(r, parent)?;
             }
         }
@@ -1030,6 +1059,10 @@ impl Eng {
         let rel = self.rel(i);
         if !ok_on_windows(&r.n) {
             self.issue(&rel, "O Windows não aceita o novo nome. Renomeie pelo reWork.");
+            return Ok(());
+        }
+        if self.nodes[parent].hid.contains(&key_of(&r.n)) {
+            self.issue(&rel, "O novo nome já é de um item oculto neste computador.");
             return Ok(());
         }
         let done = self.follow_disk(i, r, parent);

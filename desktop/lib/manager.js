@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { Api, ApiError } = require('./api');
-const { SyncRoot, META } = require('./engine');
+const { SyncRoot, META, dotted } = require('./engine');
 const { serverName, okOnWindows, ignored, withSuffix, keyOf } = require('./names');
 
 const POLL_MS = 15000, FULL_MS = 10 * 60000, DEBOUNCE_MS = 1500, SLOTS = 3, ACTIVITY_MAX = 200, NOTICES_MAX = 50;
@@ -302,7 +302,7 @@ class Manager extends EventEmitter {
   // O que a pessoa põe fora das pastas dos clientes não sobe. Ela precisa saber.
   async findLoose() {
     const ours = [...this.roots.values()].map(x => keyOf(x.r.dir)), out = [];
-    const look = async (dir) => { for (const e of await fsp.readdir(dir, { withFileTypes: true }).catch(() => [])) { const full = path.join(dir, e.name), k = keyOf(full); if (ignored(e.name) || ours.includes(k)) continue; if (e.isDirectory() && ours.some(o => o.startsWith(k + path.sep))) await look(full); else if (!(e.isDirectory() && fs.existsSync(path.join(full, META)))) out.push(path.relative(this.cfg.home, full)); } };
+    const look = async (dir) => { for (const e of await fsp.readdir(dir, { withFileTypes: true }).catch(() => [])) { const full = path.join(dir, e.name), k = keyOf(full); if (ignored(e.name) || dotted(e.name) || ours.includes(k)) continue; if (e.isDirectory() && ours.some(o => o.startsWith(k + path.sep))) await look(full); else if (!(e.isDirectory() && fs.existsSync(path.join(full, META)))) out.push(path.relative(this.cfg.home, full)); } };
     if (this.roots.size) await look(this.cfg.home);
     this.loose = out.slice(0, 20);
   }

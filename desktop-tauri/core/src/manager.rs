@@ -1187,7 +1187,7 @@ impl Manager {
                 let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
                 if is_dir && ours.iter().any(|o| under(o, &k)) {
                     todo.push(full);
-                } else if !(is_dir && full.join(META).exists()) {
+                } else if !(is_dir && full.join(META).exists()) && !disk::stat(&full).is_ok_and(|s| s.hidden) {
                     out.push(full.strip_prefix(&home).unwrap_or(&full).to_string_lossy().into_owned());
                 }
             }

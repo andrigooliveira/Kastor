@@ -32,9 +32,12 @@ const LOCKED = new Set(['EBUSY', 'EPERM', 'EACCES', 'ETXTBSY']);
 
 const depthSort = (list, depth) => list.map(x => [depth(x), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
 
+// No Mac, oculto é o que começa com ponto.
+const dotted = (name) => process.platform === 'darwin' && name.startsWith('.');
+
 class SyncRoot {
-  constructor({ api, area, dir, who = '', trash, onChange = () => {}, transfers = 3, settleMs = SETTLE_MS, holdMin = 50, log = () => {} }) {
-    Object.assign(this, { api, area, dir: path.resolve(dir), who, trashItem: trash, onChange, transfers, settleMs, holdMin, log });
+  constructor({ api, area, dir, who = '', trash, onChange = () => {}, transfers = 3, settleMs = SETTLE_MS, holdMin = 50, log = () => {}, hidden = dotted }) {
+    Object.assign(this, { api, area, dir: path.resolve(dir), who, trashItem: trash, onChange, transfers, settleMs, holdMin, log, hidden });
     this.meta = path.join(this.dir, META);
     this.base = new Map();     // id → { p: pai, n: nome, k: 'd' | 'f', h, s, m, i }
     this.uploads = {};         // envio pela metade: `${caminho}|${hash}` → id
@@ -152,13 +155,14 @@ class SyncRoot {
     const st = await fsp.lstat(full, { bigint: true });
     return { s: Number(st.size), m: Number(st.mtimeMs), i: String(st.ino), dir: st.isDirectory(), file: st.isFile() };
   }
-  async list(node) {
+  async list(node, hid) {
     const ents = (await fsp.readdir(this.full(node), { withFileTypes: true })).filter(e => !ignored(e.name) && (e.isDirectory() || e.isFile()));
     const out = [];
     for (let i = 0; i < ents.length; i += STAT_BATCH) {
       out.push(...await Promise.all(ents.slice(i, i + STAT_BATCH).map(async e => {
         const child = { id: null, parent: node, name: e.name, k: e.isDirectory() ? 'd' : 'f', kids: new Map() };
         try { child.st = await this.stat(this.full(child)); } catch (x) { if (x.code === 'ENOENT') return null; throw x; }
+        if (this.hidden(e.name, this.full(child))) { hid?.(child); return null; }
         return child;
       })));
     }
@@ -176,14 +180,15 @@ class SyncRoot {
       if (b.i) byIno.set(b.k + b.i, id);
     }
     const claim = (node, id) => { node.id = id; this.L.set(id, node); };
-    const loose = [], queue = [[top, '']];
+    const loose = [], queue = [[top, '']], hidIno = new Set();
     /* Primeiro pelo caminho (programa que grava por cima troca a identidade do
        arquivo, e continua sendo ele); o que sobrar, pela identidade no disco,
        que é como se reconhece um item movido ou renomeado. */
     for (;;) {
       while (queue.length) {
         const [node, baseId] = queue.shift(), known = baseId === null ? null : kidsOf.get(baseId);
-        for (const c of await this.list(node)) {
+        node.hid = new Set(); // nomes ocupados por itens ocultos, que não sincronizam
+        for (const c of await this.list(node, c => { node.hid.add(keyOf(c.name)); hidIno.add(c.k + c.st.i); })) {
           this.signal?.throwIfAborted();
           this.attach(c, node);
           const id = known && known.get(keyOf(c.name));
@@ -195,6 +200,13 @@ class SyncRoot {
       const id = byIno.get(c.k + c.st.i);
       if (id && !this.L.has(id)) claim(c, id);
       if (c.k === 'd') queue.push([c, c.id]);
+    }
+    /* Já sincronizava e foi ocultado: para de acompanhar, com o que há dentro. Sem
+       a base, não conta como excluído aqui, e o que está no reWork fica como está. */
+    const out = [...this.base].filter(([id, b]) => !this.L.has(id) && ((b.p ? this.L.get(b.p) : top)?.hid?.has(keyOf(b.n)) || (b.i && hidIno.has(b.k + b.i)))).map(([id]) => id);
+    while (out.length) {
+      const id = out.pop();
+      if (this.base.delete(id)) { this.dirty = true; for (const k of kidsOf.get(id)?.values() || []) if (!this.L.has(k)) out.push(k); }
     }
     this.files = 0;
     for (const n of this.each(top)) if (n.k === 'f') this.files++;
@@ -234,7 +246,7 @@ class SyncRoot {
   }
 
   /* ── Mexer no computador ── */
-  freeName(parent, name) { for (let i = 2; ; i++) { const n = withSuffix(name, ` (${i})`); if (!parent.kids.has(keyOf(n))) return n; } }
+  freeName(parent, name) { for (let i = 2; ; i++) { const n = withSuffix(name, ` (${i})`); if (!parent.kids.has(keyOf(n)) && !parent.hid?.has(keyOf(n))) return n; } }
   async moveLocal(node, parent, name) {
     const from = this.full(node);
     // Só muda maiúscula e minúscula: é o mesmo arquivo, então não há o que proteger.
@@ -246,7 +258,7 @@ class SyncRoot {
   }
   // Tira do caminho sem perder nada. O que já é conhecido volta para o lugar certo depois.
   async evict(node, name, parent = node.parent) {
-    const want = name || (parent !== node.parent && node.name), to = want && !parent.kids.has(keyOf(want)) ? want : this.freeName(parent, want || node.name);
+    const want = name || (parent !== node.parent && node.name), to = want && !parent.kids.has(keyOf(want)) && !parent.hid?.has(keyOf(want)) ? want : this.freeName(parent, want || node.name);
     await this.moveLocal(node, parent, to);
     if (node.id) { const b = this.base.get(node.id); b.n = nfc(to); b.p = node.parent.id || null; }
     this.again = true;
@@ -311,6 +323,7 @@ class SyncRoot {
   /* ── Trazer do servidor ── */
   async pull(canEdit) {
     const depth = (r) => { let d = 0; for (let x = r; x && x.p; x = this.R.get(x.p)) d++; return d; };
+    const skip = new Set(); // pastas que não descem: o que há nelas também não
     for (const r of depthSort([...this.R.values()], depth)) {
       this.signal?.throwIfAborted();
       const b = this.base.get(r.id), node = this.L.get(r.id), parent = r.p ? this.L.get(r.p) : this.top;
@@ -325,15 +338,17 @@ class SyncRoot {
         if (r.k === 'f' && r.h !== b.h) this.downs.push({ r, node });
         continue;
       }
+      if (r.p && skip.has(r.p)) { skip.add(r.id); continue; }
       if (!parent) { if (!(r.p && this.base.has(r.p))) this.later(1000); continue; } // a pasta de cima não entrou; volta com ela
+      if (ignored(r.n) || this.hidden(r.n, path.join(this.full(parent), r.n)) || parent.hid?.has(keyOf(r.n))) { skip.add(r.id); continue; }
       if (!okOnWindows(r.n)) { this.issue(path.join(this.rel(parent), r.n), 'O Windows não aceita este nome. Renomeie pelo reWork.'); continue; }
-      if (ignored(r.n)) continue;
       await this.arrive(r, parent);
     }
   }
   async follow(node, r, parent) {
     const b = this.base.get(r.id);
     if (!okOnWindows(r.n)) return this.issue(node, 'O Windows não aceita o novo nome. Renomeie pelo reWork.');
+    if (parent.hid?.has(keyOf(r.n))) return this.issue(node, 'O novo nome já é de um item oculto neste computador.');
     await this.guardLocal(node, async () => {
       for (let x = parent; x; x = x.parent) {
         if (x !== node) continue;
@@ -586,4 +601,4 @@ class SyncRoot {
     return out;
   }
 }
-module.exports = { SyncRoot, META };
+module.exports = { dotted, SyncRoot, META };

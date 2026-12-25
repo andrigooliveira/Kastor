@@ -19,6 +19,8 @@ pub struct Stat {
     pub insync: bool,
     pub pinned: bool,
     pub unpinned: bool,
+    /// Oculto no Explorer: não sincroniza.
+    pub hidden: bool,
 }
 impl Stat {
     pub fn same(&self, o: &Stat) -> bool {
@@ -59,7 +61,7 @@ pub fn stat_file(f: &fs::File) -> io::Result<Stat> {
     let m = (pair(d.ftLastWriteTime.dwHighDateTime, d.ftLastWriteTime.dwLowDateTime) as i64 - 116_444_736_000_000_000).div_euclid(10_000);
     Ok(Stat { s: if dir { 0 } else { pair(d.nFileSizeHigh, d.nFileSizeLow) }, m, i: pair(d.nFileIndexHigh, d.nFileIndexLow).to_string(), dir,
         away: !dir && on(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS), cloud: state & CF_PLACEHOLDER_STATE_PLACEHOLDER != 0, insync: state & CF_PLACEHOLDER_STATE_IN_SYNC != 0,
-        pinned: on(FILE_ATTRIBUTE_PINNED), unpinned: on(FILE_ATTRIBUTE_UNPINNED) })
+        pinned: on(FILE_ATTRIBUTE_PINNED), unpinned: on(FILE_ATTRIBUTE_UNPINNED), hidden: on(FILE_ATTRIBUTE_HIDDEN) })
 }
 #[cfg(unix)]
 pub fn stat(p: &Path) -> io::Result<Stat> {
