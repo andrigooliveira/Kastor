@@ -13,6 +13,9 @@
 #   latest.yml                       o app do Windows lê daqui para se
 #                                    atualizar sozinho (o antigo, em Electron,
 #                                    também: é assim que ele vira o novo)
+# A release sai assim que o Windows fica pronto, com o reWork-Mac.dmg da versão
+# anterior; o do Mac entra nela depois. Sem máquina Mac no GitHub, só o Mac atrasa
+# (repita com "Re-run failed jobs").
 # Se a release da versão já existe, não faz nada (suba a versão para publicar).
 # ────────────────────────────────────────────────────────────────
 name: Desktop
@@ -79,9 +82,30 @@ jobs:
           name: windows
           path: desktop-tauri/app/dist/*
 
+  release:
+    needs: [version, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publicar a release
+        run: |
+          V=${{ needs.version.outputs.version }}
+          # O link do Mac aponta para a release mais recente: nunca fica sem arquivo.
+          gh release download --pattern reWork-Mac.dmg --dir out
+          ls -la out
+          gh release create "desktop-v$V" out/* \
+            --title "reWork $V (Windows e Mac)" \
+            --notes "App de sincronização do reWork Arquivos. Sem assinatura digital por enquanto: o Windows pede confirmação na primeira vez; no Mac, libere em Ajustes › Privacidade e Segurança. No Windows, as próximas versões chegam sozinhas pelo app." \
+            --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   mac:
-    needs: version
-    if: needs.version.outputs.exists != '1'
+    needs: [version, release]
     runs-on: macos-latest
     defaults:
       run:
@@ -103,27 +127,7 @@ jobs:
           cp "dist/reWork-Mac-${{ needs.version.outputs.version }}.dmg" dist/reWork-Mac.dmg
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac
-          path: desktop/dist/*.dmg
-
-  release:
-    needs: [version, windows, mac]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-          merge-multiple: true
-      - name: Publicar a release
-        run: |
-          V=${{ needs.version.outputs.version }}
-          ls -la out
-          gh release create "desktop-v$V" out/* \
-            --title "reWork $V (Windows e Mac)" \
-            --notes "App de sincronização do reWork Arquivos. Sem assinatura digital por enquanto: o Windows pede confirmação na primeira vez; no Mac, libere em Ajustes › Privacidade e Segurança. No Windows, as próximas versões chegam sozinhas pelo app." \
-            --latest
+      - name: Pôr na release
+        run: gh release upload "desktop-v${{ needs.version.outputs.version }}" dist/*.dmg --clobber
         env:
           GH_TOKEN: ${{ github.token }}
