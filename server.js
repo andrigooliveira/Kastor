@@ -4465,8 +4465,8 @@ async function runGoogleAutoSync() {
   }
 }
 // 1º tick 2min após boot (dá tempo do banco carregar), depois a cada 5min.
-const _googleAutoBoot = setTimeout(runGoogleAutoSync, 2 * 60 * 1000);
-const _googleAutoInterval = setInterval(runGoogleAutoSync, GOOGLE_AUTO_SYNC_INTERVAL_MS);
+const _googleAutoBoot = setTimeout(safeJob(runGoogleAutoSync), 2 * 60 * 1000);
+const _googleAutoInterval = setInterval(safeJob(runGoogleAutoSync), GOOGLE_AUTO_SYNC_INTERVAL_MS);
 
 // Lista eventos Google do usuário — filtra por range de datas pra render eficiente.
 // Só devolve os próprios eventos (privacidade), exceto admin que pode ver de outros
@@ -11469,7 +11469,7 @@ function runRemindersJob() {
     }
   }
 }
-const _remindersInterval = setInterval(runRemindersJob, 30 * 1000);
+const _remindersInterval = setInterval(safeJob(runRemindersJob), 30 * 1000);
 if (_remindersInterval.unref) _remindersInterval.unref();
 
 /* ── NOVIDADES DESDE A ÚLTIMA VISITA ──
@@ -11646,7 +11646,7 @@ function runTimeGapNotifyJob() {
     broadcastToUser(u.id, 'notification', 'create');
   }
 }
-const _timeGapInterval = setInterval(runTimeGapNotifyJob, 15 * 60 * 1000);
+const _timeGapInterval = setInterval(safeJob(runTimeGapNotifyJob), 15 * 60 * 1000);
 if (_timeGapInterval.unref) _timeGapInterval.unref();
 
 app.get('/api/me/comment-phrases', requireAuth, (req, res) => {
@@ -14514,6 +14514,12 @@ function runRecurrenceJob() {
    ao prazo (quando ela de fato ficou atrasada), inserido na ordem cronológica.
    d.overdueMarks = { stageId: prazo } evita repetir; se o prazo mudar e vencer
    de novo, gera outro registro. Pausadas ficam de fora (prazo congelado). */
+/* Trabalho automático com erro fica no log e tenta de novo na próxima vez. Sem isto,
+   um dado estranho derruba o servidor inteiro, e de novo a cada vez que ele sobe. */
+function safeJob(fn) {
+  const bad = (e) => console.error(`[${fn.name}]`, e);
+  return () => { try { Promise.resolve(fn()).catch(bad); } catch (e) { bad(e); } };
+}
 function _stageLabelOf(d, stageId) {
   if (d.stageLabels && d.stageLabels[stageId]) return d.stageLabels[stageId];
   const flow = db.flows.find(f => f.id === d.flowId);
@@ -14531,7 +14537,7 @@ function markStageOverdue(d, todayYmd) {
   lateAt.setDate(lateAt.getDate() + 1);
   const enteredMs = d.stageEnteredAt ? Date.parse(d.stageEnteredAt) : 0;
   const atMs = Math.max(lateAt.getTime(), enteredMs || 0);
-  if (atMs > Date.now()) return false;
+  if (!(atMs <= Date.now())) return false; // data que não existe (NaN) também sai aqui
   const marks = (d.overdueMarks && typeof d.overdueMarks === 'object') ? d.overdueMarks : {};
   if (marks[d.status] === due) return false;
   const resp = d.stageResponsibles && typeof d.stageResponsibles === 'object' ? d.stageResponsibles : {};
@@ -14554,19 +14560,20 @@ function runStageOverdueJob() {
   let count = 0;
   for (const d of db.demands) {
     if (!tenancy.orgActive(tenancy.orgOf('demands', d))) continue;
-    if (markStageOverdue(d, ymd)) { saveEntity('demands', d); count++; }
+    try { if (markStageOverdue(d, ymd)) { saveEntity('demands', d); count++; } }
+    catch (e) { console.error(`[atraso] demanda ${d && d.id}:`, e); }
   }
   if (count > 0) console.log(`  [atraso] ${count} etapa(s) atrasada(s) registrada(s) no histórico`);
 }
-const _overdueBoot = setTimeout(runStageOverdueJob, 8000);
-const _overdueInterval = setInterval(runStageOverdueJob, 15 * 60 * 1000);
+const _overdueBoot = setTimeout(safeJob(runStageOverdueJob), 8000);
+const _overdueInterval = setInterval(safeJob(runStageOverdueJob), 15 * 60 * 1000);
 if (_overdueBoot.unref) _overdueBoot.unref();
 if (_overdueInterval.unref) _overdueInterval.unref();
 
 // Roda imediatamente ao subir + a cada hora. .unref() libera o event loop
 // (process não fica preso por causa do interval — útil pra testes/scripts).
-const _recBoot = setTimeout(runRecurrenceJob, 5000);
-const _recInterval = setInterval(runRecurrenceJob, 60 * 60 * 1000);
+const _recBoot = setTimeout(safeJob(runRecurrenceJob), 5000);
+const _recInterval = setInterval(safeJob(runRecurrenceJob), 60 * 60 * 1000);
 if (_recBoot.unref) _recBoot.unref();
 if (_recInterval.unref) _recInterval.unref();
 
@@ -14657,17 +14664,17 @@ function logMissingUploads() {
     console.warn(`  [uploads] ${missing.length} arquivo(s) referenciado(s) sem arquivo no disco. Ex.: ${missing.slice(0, 5).join(', ')}`);
   }
 }
-const _missingBoot = setTimeout(logMissingUploads, 15 * 1000);
+const _missingBoot = setTimeout(safeJob(logMissingUploads), 15 * 1000);
 if (_missingBoot.unref) _missingBoot.unref();
 // Roda 30 min após o boot e a cada 7 dias.
-const _gcBoot = setTimeout(runUploadsGc, 30 * 60 * 1000);
-const _gcInterval = setInterval(runUploadsGc, 7 * 24 * 60 * 60 * 1000);
+const _gcBoot = setTimeout(safeJob(runUploadsGc), 30 * 60 * 1000);
+const _gcInterval = setInterval(safeJob(runUploadsGc), 7 * 24 * 60 * 60 * 1000);
 if (_gcBoot.unref) _gcBoot.unref();
 if (_gcInterval.unref) _gcInterval.unref();
 
 // Purge de soft-deletes vencidos — roda 5 min após boot e depois a cada hora.
-const _sdBoot = setTimeout(runSoftDeletePurge, 5 * 60 * 1000);
-const _sdInterval = setInterval(runSoftDeletePurge, 60 * 60 * 1000);
+const _sdBoot = setTimeout(safeJob(runSoftDeletePurge), 5 * 60 * 1000);
+const _sdInterval = setInterval(safeJob(runSoftDeletePurge), 60 * 60 * 1000);
 if (_sdBoot.unref) _sdBoot.unref();
 if (_sdInterval.unref) _sdInterval.unref();
 
@@ -14767,10 +14774,10 @@ async function runDailyDigest() {
   if (sent > 0) console.log(`  [digest] ${sent} resumo(s) enviado(s) · ${skipped} pulado(s)`);
 }
 // Roda a cada 15 min. runDailyDigest checa hora/dia/estado interno.
-const _digestInterval = setInterval(runDailyDigest, 15 * 60 * 1000);
+const _digestInterval = setInterval(safeJob(runDailyDigest), 15 * 60 * 1000);
 if (_digestInterval.unref) _digestInterval.unref();
 // Uma checagem 2 min após boot pra pegar caso o servidor tenha subido às 8h.
-const _digestBoot = setTimeout(runDailyDigest, 2 * 60 * 1000);
+const _digestBoot = setTimeout(safeJob(runDailyDigest), 2 * 60 * 1000);
 if (_digestBoot.unref) _digestBoot.unref();
 
 /* ── DIGEST DIÁRIO DE DM DISCORD ──
@@ -14852,9 +14859,9 @@ async function runDailyBotDMDigest() {
   if (sent > 0) console.log(`  [discord-dm-digest] ${sent} DM(s) enviada(s) · ${skipped} pulada(s)`);
 }
 // Mesmo padrão do digest de e-mail — 15min interval + 2min após boot.
-const _ddDigestInterval = setInterval(runDailyBotDMDigest, 15 * 60 * 1000);
+const _ddDigestInterval = setInterval(safeJob(runDailyBotDMDigest), 15 * 60 * 1000);
 if (_ddDigestInterval.unref) _ddDigestInterval.unref();
-const _ddDigestBoot = setTimeout(runDailyBotDMDigest, 2 * 60 * 1000);
+const _ddDigestBoot = setTimeout(safeJob(runDailyBotDMDigest), 2 * 60 * 1000);
 if (_ddDigestBoot.unref) _ddDigestBoot.unref();
 
 /* ── REAL-TIME via Server-Sent Events ─────────────────────────────
