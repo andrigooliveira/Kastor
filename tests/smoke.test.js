@@ -765,6 +765,20 @@ test('Organizações: aprovar pedido no console cria a organização e convida o
   assert.equal(orgs.body.items.find(o => o.id === betaOrgId).owner.name, 'Bia Souza');
 });
 
+test('Prazo com dia que não existe é recusado, e não impede de salvar o resto', async () => {
+  const admin = await loginCookie('admin', 'admin123');
+  const boot = (await req('/api/bootstrap', { headers: { Cookie: admin } })).body, flow = boot.flows[0], sid = flow.stages[0].id;
+  const novo = (extra) => call('POST', '/api/demands', admin, { name: 'Prazo', projectId: boot.projects[0].id, flowId: flow.id, ...extra });
+  for (const ruim of ['2026-02-31', '2026-13-01', '0000-00-00', 'amanhã']) assert.equal((await novo({ deadline: ruim })).status, 400, ruim);
+  const d = await novo({ deadline: '2028-02-29', stageOverrides: { [sid]: { deadlineDate: '2026-02-32' } } }), url = '/api/demands/' + d.body.id;
+  assert.equal(d.status, 201); assert.equal(d.body.deadline, '2028-02-29'); assert.notEqual(d.body.stageDueDate, '2026-02-32');
+  for (const k of ['deadline', 'stageDueDate']) assert.equal((await call('PUT', url, admin, { name: 'Outro', [k]: '2026-02-32' })).status, 400, k);
+  assert.equal((await call('GET', url, admin)).body.name, 'Prazo', 'recusado não salva pela metade');
+  const ok = await call('PUT', url, admin, { stageDueDate: '2026-12-31', deadline: null });
+  assert.equal(ok.status, 200); assert.equal(ok.body.stageDueDate, '2026-12-31'); assert.equal(ok.body.deadline, null);
+  await call('DELETE', url, admin);
+});
+
 test('Organizações: nada da WSI aparece na Beta (e vice-versa)', async () => {
   const admin = await loginCookie('admin', 'admin123');
   const boot = (await req('/api/bootstrap', { headers: { Cookie: admin } })).body;

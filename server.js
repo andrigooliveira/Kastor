@@ -309,6 +309,16 @@ function today() {
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
+// 'AAAA-MM-DD' de um dia que existe no calendário (31/02 e mês 13 não passam).
+function isYmd(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v));
+  if (!m) return false;
+  const dt = new Date(0);
+  dt.setUTCFullYear(+m[1], +m[2] - 1, +m[3]);
+  return dt.getUTCMonth() === +m[2] - 1 && dt.getUTCDate() === +m[3];
+}
+// Prazo recebido da tela: vazio limpa; senão, tem que ser um dia que existe.
+const badDue = (v) => !!v && !isYmd(String(v).slice(0, 10));
 function _ymdOf(dateObj) {
   const y = dateObj.getFullYear();
   const m = String(dateObj.getMonth() + 1).padStart(2, '0');
@@ -10051,6 +10061,7 @@ app.post('/api/demands', requireAuth, (req, res) => {
   const b = req.body || {};
   if (!String(b.name || '').trim()) return res.status(400).json({ error: 'Nome da demanda é obrigatório' });
   if (tooManyAttachments(res, b.attachments)) return;
+  if (badDue(b.deadline)) return res.status(400).json({ error: 'Data de prazo inválida' });
   const project = db.projects.find(p => p.id === b.projectId);
   if (!project || !canAccessWs(req.user, project.workspaceId)) return res.status(400).json({ error: 'Selecione um projeto válido' });
   // Fluxo pode ser de qualquer workspace acessível (fluxos pertencem ao CLIENTE
@@ -10071,7 +10082,7 @@ app.post('/api/demands', requireAuth, (req, res) => {
   const bodyOv = (b.stageOverrides && typeof b.stageOverrides === 'object') ? b.stageOverrides[stage.id] : null;
   // Regra: se etapa não tem SLA (deadlineDays null/0) e não tem deadline geral,
   // vira HOJE — evita ficar com data em branco. Etapa "done" pode ficar sem data.
-  const stageDue = (bodyOv && bodyOv.deadlineDate)
+  const stageDue = (bodyOv && isYmd(bodyOv.deadlineDate) && bodyOv.deadlineDate)
     || (stage.deadlineDays ? addDays(today(), stage.deadlineDays) : (b.deadline || (stage.done ? null : today())));
   // Defaults do fluxo: descrição se vazia + checklist se não veio nada explícito.
   // Frontend pode ter pré-populado, mas se o user deixou em branco aproveitamos
@@ -10160,7 +10171,7 @@ app.post('/api/demands', requireAuth, (req, res) => {
       if (typeof s.id === 'string' && s.id) clientAdditionIdMap[s.id] = newId;
       // deadlineDate: âncora opcional (YYYY-MM-DD) — sobrepõe a soma por dias
       // ao avançar. Usado quando o usuário edita a data no editor de etapas.
-      const dateAnchor = (typeof s.deadlineDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.deadlineDate))
+      const dateAnchor = (typeof s.deadlineDate === 'string' && isYmd(s.deadlineDate))
         ? s.deadlineDate : null;
       initStageAdditions.push({
         id: newId,
@@ -10188,7 +10199,7 @@ app.post('/api/demands', requireAuth, (req, res) => {
       // deadlineDate: âncora de data (YYYY-MM-DD) que sobrepõe o SLA em dias.
       // Se presente, a etapa termina naquela data; anteriores/próximas cascateiam
       // a partir dela. null = "sem âncora, usar SLA".
-      if (typeof raw.deadlineDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.deadlineDate)) out.deadlineDate = raw.deadlineDate;
+      if (typeof raw.deadlineDate === 'string' && isYmd(raw.deadlineDate)) out.deadlineDate = raw.deadlineDate;
       else if (raw.deadlineDate === null) out.deadlineDate = null;
       if (typeof raw.done === 'boolean') out.done = raw.done;
       if (Object.keys(out).length) initStageOverrides[sid] = out;
@@ -10294,6 +10305,10 @@ app.put('/api/demands/:id', requireAuth, (req, res) => {
     for (const k of Object.keys(b)) {
       if (!ALLOWED.has(k)) return res.status(403).json({ error: 'Freelancers só podem avançar/retroceder etapas desta demanda' });
     }
+  }
+  // Só o que está mudando: uma data antiga e inválida não impede de salvar o resto.
+  for (const k of ['deadline', 'stageDueDate']) {
+    if (b[k] !== undefined && (b[k] || null) !== d[k] && badDue(b[k])) return res.status(400).json({ error: 'Data de prazo inválida' });
   }
   const fired = []; // eventos a disparar no final
   const wasCompleted = !!d.completedAt;
@@ -10976,7 +10991,7 @@ app.post('/api/demands/bulk', requireAuth, rateLimitBulk, (req, res) => {
         // efetivo" (effDue = stageDueDate || deadline) mostrado nas listas, no mapa
         // de prazos e no calendário. Aceita null/"" pra limpar OU YYYY-MM-DD.
         const dl = data?.date;
-        if (dl !== null && dl !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(dl))) {
+        if (dl !== null && dl !== '' && !isYmd(dl)) {
           skipped++; errors.push({ id: d.id, error: 'Data inválida.' }); continue;
         }
         const normDl = (dl === null || dl === '') ? null : String(dl);
@@ -11052,7 +11067,7 @@ app.put('/api/demands/:id/skipped-stages', requireAuth, (req, res) => {
         if (u && canAccessWs(u, d.workspaceId)) respId = u.id;
       }
       const color = typeof s.color === 'string' && /^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#7A00FF';
-      const dateAnchor = (typeof s.deadlineDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.deadlineDate))
+      const dateAnchor = (typeof s.deadlineDate === 'string' && isYmd(s.deadlineDate))
         ? s.deadlineDate : null;
       const done = !!s.done;
       const clientId = typeof s.id === 'string' ? s.id : '';
@@ -11176,7 +11191,7 @@ app.put('/api/demands/:id/skipped-stages', requireAuth, (req, res) => {
         if (v === null || v === '') {
           // Só grava se havia âncora antes (senão é redundante).
           if (prev.deadlineDate) out.deadlineDate = null;
-        } else if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        } else if (typeof v === 'string' && isYmd(v)) {
           out.deadlineDate = v;
         }
       } else if (prev.deadlineDate !== undefined) {
@@ -14530,14 +14545,14 @@ function _stageLabelOf(d, stageId) {
 function markStageOverdue(d, todayYmd) {
   if (!d || !notDeleted(d) || d.completedAt || d.pausedAt || !d.status) return false;
   const due = String(d.stageDueDate || d.deadline || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || due >= todayYmd) return false;
+  if (!isYmd(due) || due >= todayYmd) return false;
   // Entrou na etapa depois do prazo (ex.: voltou pra ela com data velha): conta
   // a partir da entrada, não de antes dela.
   const lateAt = new Date(due + 'T00:00:00');
   lateAt.setDate(lateAt.getDate() + 1);
   const enteredMs = d.stageEnteredAt ? Date.parse(d.stageEnteredAt) : 0;
   const atMs = Math.max(lateAt.getTime(), enteredMs || 0);
-  if (!(atMs <= Date.now())) return false; // data que não existe (NaN) também sai aqui
+  if (atMs > Date.now()) return false;
   const marks = (d.overdueMarks && typeof d.overdueMarks === 'object') ? d.overdueMarks : {};
   if (marks[d.status] === due) return false;
   const resp = d.stageResponsibles && typeof d.stageResponsibles === 'object' ? d.stageResponsibles : {};
@@ -14664,6 +14679,20 @@ function logMissingUploads() {
     console.warn(`  [uploads] ${missing.length} arquivo(s) referenciado(s) sem arquivo no disco. Ex.: ${missing.slice(0, 5).join(', ')}`);
   }
 }
+/* Diagnóstico no boot: prazos gravados antes da conferência com um dia que não
+   existe. Não muda nada: só mostra no log quais são, para corrigir na demanda. */
+function logBadDueDates() {
+  const bad = [];
+  for (const d of db.demands) {
+    if (!d || !notDeleted(d)) continue;
+    const dates = [['prazo final', d.deadline], ['prazo da etapa', d.stageDueDate],
+      ...Object.values(d.stageOverrides || {}).concat(d.stageAdditions || []).map(o => ['data de etapa', o && o.deadlineDate])];
+    for (const [what, v] of dates) if (badDue(v)) bad.push(`${d.id} "${String(d.name).slice(0, 60)}" ${what}: ${String(v).slice(0, 30)}`);
+  }
+  if (bad.length) console.warn(`  [prazos] ${bad.length} data(s) inválida(s):\n    ${bad.slice(0, 50).join('\n    ')}`);
+}
+const _badDueBoot = setTimeout(safeJob(logBadDueDates), 12 * 1000);
+if (_badDueBoot.unref) _badDueBoot.unref();
 const _missingBoot = setTimeout(safeJob(logMissingUploads), 15 * 1000);
 if (_missingBoot.unref) _missingBoot.unref();
 // Roda 30 min após o boot e a cada 7 dias.
