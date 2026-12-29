@@ -1,5 +1,19 @@
 [
   {
+    "id": "2026-12-29-demandas-recorrentes",
+    "date": "2026-12-29",
+    "title": "Demandas recorrentes voltaram a se repetir",
+    "highlights": [
+      "Corrigimos um erro que impedia as demandas recorrentes de gerar a próxima demanda no dia marcado.",
+      "As repetições configuradas ou alteradas desde o fim de julho precisam ser ligadas de novo: abra a demanda, ative Demanda recorrente e escolha os dias.",
+      "Quem usa repetição mensal deve conferir também, porque ela não ficava salva.",
+      "Em Demandas Recorrentes, você confere as que estão ativas, pausa ou encerra cada uma."
+    ],
+    "hideFor": [
+      "freelancer"
+    ]
+  },
+  {
     "id": "2026-12-20-reprodutor-de-video",
     "date": "2026-12-20",
     "title": "Um reprodutor de vídeo novo",

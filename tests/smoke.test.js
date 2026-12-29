@@ -779,6 +779,28 @@ test('Prazo com dia que não existe é recusado, e não impede de salvar o resto
   await call('DELETE', url, admin);
 });
 
+test('Demanda recorrente: guarda a configuração e gera a próxima no dia, uma vez só', async () => {
+  const admin = await loginCookie('admin', 'admin123');
+  const boot = (await req('/api/bootstrap', { headers: { Cookie: admin } })).body;
+  const nova = async (name, recurrence) => (await call('POST', '/api/demands', admin, { name, projectId: boot.projects[0].id, flowId: boot.flows[0].id, recurrence })).body;
+  const geradas = async (id) => (await req('/api/demands', { headers: { Cookie: admin } })).body.filter(d => d.parentDemandId === id);
+  const hoje = new Date(), dia = hoje.getDay(), outro = (dia + 3) % 7;
+  const semanal = await nova('Semanal', { enabled: true, pattern: 'weekly', interval: 1, weekDays: [dia] });
+  assert.equal(semanal.recurrence?.enabled, true, JSON.stringify(semanal.recurrence)); assert.deepEqual(semanal.recurrence.weekDays, [dia]); assert.ok(semanal.recurrence.createdBy);
+  const mensal = await nova('Mensal', { enabled: true, pattern: 'monthly', interval: 1, monthDay: 5 });
+  assert.equal(mensal.recurrence?.pattern, 'monthly'); assert.equal(mensal.recurrence.monthDay, 5);
+  const depois = await nova('Outro dia', { enabled: true, pattern: 'weekly', interval: 1, weekDays: [outro] });
+  const pausada = await nova('Pausada', { enabled: true, pattern: 'daily', interval: 1 });
+  const p = await call('PUT', '/api/demands/' + pausada.id, admin, { recurrence: { ...pausada.recurrence, enabled: true, paused: true } });
+  assert.equal(p.body.recurrence?.paused, true);
+  const job = require('../server.js')._test.runRecurrenceJob; job(); job();
+  const [g, ...mais] = await geradas(semanal.id);
+  assert.ok(g, 'gerou a de hoje'); assert.equal(mais.length, 0, 'uma vez só'); assert.equal(g.name, 'Semanal'); assert.equal(g.recurrence, null);
+  for (const d of [depois, pausada]) assert.equal((await geradas(d.id)).length, 0, d.name);
+  assert.equal((await call('PUT', '/api/demands/' + semanal.id, admin, { recurrence: { enabled: false } })).body.recurrence, null);
+  for (const d of [g, semanal, mensal, depois, pausada]) await call('DELETE', '/api/demands/' + d.id, admin);
+});
+
 test('Organizações: nada da WSI aparece na Beta (e vice-versa)', async () => {
   const admin = await loginCookie('admin', 'admin123');
   const boot = (await req('/api/bootstrap', { headers: { Cookie: admin } })).body;

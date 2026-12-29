@@ -10030,7 +10030,7 @@ function addHistory(d, userId, action, details) {
    - `paused` congela a geração sem perder a config. `createdBy` = quem configurou
      (usado na tela "Demandas Recorrentes", que mostra as do próprio usuário).
    Passar `existing` preserva createdBy/startDate/lastGeneratedDate em edições. */
-function sanitizeRecurrence(r, existing) {
+function sanitizeDemandRecurrence(r, existing) {
   if (!r || typeof r !== 'object' || !r.enabled) return null;
   const pattern = ['daily','weekly','monthly'].includes(r.pattern) ? r.pattern : 'weekly';
   const interval = Math.max(1, Math.min(365, Number.isFinite(Number(r.interval)) ? Math.floor(Number(r.interval)) : 1));
@@ -10220,7 +10220,7 @@ app.post('/api/demands', requireAuth, (req, res) => {
   }
 
   // Recorrência: quem cria a demanda é o dono da recorrência (tela "Demandas Recorrentes").
-  const initRecurrence = sanitizeRecurrence(b.recurrence);
+  const initRecurrence = sanitizeDemandRecurrence(b.recurrence);
   if (initRecurrence && !initRecurrence.createdBy) initRecurrence.createdBy = req.user.id;
 
   const d = {
@@ -10383,7 +10383,7 @@ app.put('/api/demands/:id', requireAuth, (req, res) => {
     }
   }
   if (b.recurrence !== undefined) {
-    const newRec = sanitizeRecurrence(b.recurrence, d.recurrence);
+    const newRec = sanitizeDemandRecurrence(b.recurrence, d.recurrence);
     if (newRec && !newRec.createdBy) newRec.createdBy = req.user.id;
     const wasEnabled = !!(d.recurrence && d.recurrence.enabled);
     const isEnabled = !!(newRec && newRec.enabled);
@@ -14691,6 +14691,14 @@ function logBadDueDates() {
   }
   if (bad.length) console.warn(`  [prazos] ${bad.length} data(s) inválida(s):\n    ${bad.slice(0, 50).join('\n    ')}`);
 }
+/* Repetições salvas enquanto um erro tirava a marca de ativada: não geram nada, e os
+   dias escolhidos se perderam. Só mostra no log quais são, para ligar de novo. */
+function logLostRecurrences() {
+  const lost = db.demands.filter(d => d && notDeleted(d) && d.recurrence && d.recurrence.enabled === undefined);
+  if (lost.length) console.warn(`  [recorrência] ${lost.length} demanda(s) para ligar de novo:\n    ${lost.slice(0, 50).map(d => `${d.id} "${String(d.name).slice(0, 60)}" (${d.recurrence.pattern})`).join('\n    ')}`);
+}
+const _lostRecBoot = setTimeout(safeJob(logLostRecurrences), 12 * 1000);
+if (_lostRecBoot.unref) _lostRecBoot.unref();
 const _badDueBoot = setTimeout(safeJob(logBadDueDates), 12 * 1000);
 if (_badDueBoot.unref) _badDueBoot.unref();
 const _missingBoot = setTimeout(safeJob(logMissingUploads), 15 * 1000);
@@ -15844,4 +15852,4 @@ function setupGracefulShutdown(server) {
 module.exports = app;
 module.exports.ready = _boot;
 // Só pros testes: troca o envio de e-mail por um falso (undefined = volta ao .env).
-module.exports._test = { setMailTransport(t) { _mailTransport = t; } };
+module.exports._test = { runRecurrenceJob, setMailTransport(t) { _mailTransport = t; } };
