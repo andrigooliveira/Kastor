@@ -37,7 +37,7 @@ services:
     # Imagem publicada pelo GitHub Actions no GitHub Container Registry.
     # O tag :latest sempre aponta pro build mais recente da main.
     # Pra congelar em um SHA específico, troque por :abc123def...
-    image: ghcr.io/andrigooliveira/kastor:a65446e23af4d942e5a2e4a5962cda780a3814c3
+    image: ghcr.io/andrigooliveira/kastor:076541e3003fdf0ff3d7667c50d73038992e1d90
 
     # Bloco `deploy:` só faz sentido em modo Swarm (compose CLI simples ignora).
     deploy:
